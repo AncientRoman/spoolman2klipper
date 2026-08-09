@@ -12,7 +12,7 @@ Spoolman spool and filament metadata into Klipper macro variables.
 
 It exists so other Klipper macros can synchronously read filament data such as
 material, colour, recommended hotend temperature, bed temperature, diameter,
-density, and remaining weight.
+density, and filament weight.
 
 ## How It Works
 
@@ -44,7 +44,6 @@ variable_extruder_temp: 0
 variable_bed_temp: 0
 variable_diameter: 0.0
 variable_density: 0.0
-variable_remaining_weight: 0.0
 variable_filament_weight: 0.0
 gcode:
   {action_respond_info("Spoolman data holder macro")}
@@ -75,7 +74,6 @@ gcode:
 - `bed_temp`
 - `diameter`
 - `density`
-- `remaining_weight`
 - `filament_weight`
 
 ## Installation & Setup

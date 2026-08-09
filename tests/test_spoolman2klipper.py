@@ -10,6 +10,7 @@ import io
 import logging
 import re
 import sys
+from unittest.mock import AsyncMock
 
 import aiohttp
 import pytest
@@ -122,8 +123,8 @@ class FakeMoonrakerServer:
 class DisconnectingMoonrakerServer(FakeMoonrakerServer):
     """Moonraker fake whose websocket receive loop ends immediately."""
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, spool_id_response=None):
+        super().__init__(spool_id_response)
         self.closed = False
         self.notification_handlers = {}
 
@@ -199,7 +200,6 @@ def representative_spool_payload():
 
     return {
         "id": 123,
-        "remaining_weight": 742.5,
         "filament": {
             "name": "PLA+ Black",
             "material": "PLA",
@@ -229,7 +229,6 @@ def test_extract_spool_variables_flattens_spoolman_payload():
         "bed_temp": 60,
         "diameter": 1.75,
         "density": 1.24,
-        "remaining_weight": 742.5,
         "filament_weight": 1000.0,
     }
 
@@ -387,6 +386,47 @@ async def test_push_klipper_variables_only_sends_defined_macro_variables():
         "SET_GCODE_VARIABLE MACRO=SPOOLMAN VARIABLE=spool_id VALUE=123",
         'SET_GCODE_VARIABLE MACRO=SPOOLMAN VARIABLE=material VALUE="\'PETG\'"',
     ]
+
+
+@pytest.mark.asyncio
+async def test_push_klipper_variables_skips_values_already_sent_successfully():
+    service = make_service(macro_variables={"spool_id", "material"})
+    variables = {"spool_id": 123, "material": "PETG"}
+
+    await service.push_klipper_variables(variables)
+    await service.push_klipper_variables(variables)
+
+    scripts = [script for script, _notify in service.moonraker_server.printer.gcode.scripts]
+    assert scripts == [
+        "SET_GCODE_VARIABLE MACRO=SPOOLMAN VARIABLE=spool_id VALUE=123",
+        'SET_GCODE_VARIABLE MACRO=SPOOLMAN VARIABLE=material VALUE="\'PETG\'"',
+    ]
+
+
+@pytest.mark.asyncio
+async def test_push_klipper_variables_sends_only_changed_values():
+    service = make_service(macro_variables={"spool_id", "material"})
+
+    await service.push_klipper_variables({"spool_id": 123, "material": "PLA"})
+    await service.push_klipper_variables({"spool_id": 123, "material": "PETG"})
+
+    scripts = [script for script, _notify in service.moonraker_server.printer.gcode.scripts]
+    assert scripts[-1] == (
+        'SET_GCODE_VARIABLE MACRO=SPOOLMAN VARIABLE=material VALUE="\'PETG\'"'
+    )
+    assert len(scripts) == 3
+
+
+@pytest.mark.asyncio
+async def test_push_klipper_variables_retries_failed_values():
+    service = make_service(macro_variables={"material"})
+    service._run_gcode = AsyncMock(side_effect=[RuntimeError("Moonraker error"), None])
+
+    await service.push_klipper_variables({"material": "PETG"})
+    await service.push_klipper_variables({"material": "PETG"})
+
+    assert service._run_gcode.await_count == 2
+    assert service.last_klipper_values == {"material": "PETG"}
 
 
 @pytest.mark.asyncio
@@ -560,6 +600,10 @@ async def test_klippy_ready_redetects_macro_and_repushes_cached_data():
     service = make_service(macro_variables=set())
     service.active_spool_id = 123
     service.active_spool_data = representative_spool_payload()
+    service.last_klipper_values = {
+        "spool_id": 123,
+        "filament_name": "PLA+ Black",
+    }
     service.moonraker_server.printer.objects = FakeObjectsApi(
         query_result={
             "status": {
@@ -578,6 +622,10 @@ async def test_klippy_ready_redetects_macro_and_repushes_cached_data():
         "SET_GCODE_VARIABLE MACRO=SPOOLMAN VARIABLE=spool_id VALUE=123",
         'SET_GCODE_VARIABLE MACRO=SPOOLMAN VARIABLE=filament_name VALUE="\'PLA+ Black\'"',
     ]
+    assert service.last_klipper_values == {
+        "spool_id": 123,
+        "filament_name": "PLA+ Black",
+    }
 
 
 @pytest.mark.asyncio
@@ -618,6 +666,34 @@ async def test_moonraker_connection_loop_reconnects_after_disconnect():
     assert all(server.closed for server in created_servers)
     assert "notify_active_spool_set" in created_servers[-1].notification_handlers
     assert "notify_klippy_ready" in created_servers[-1].notification_handlers
+
+
+@pytest.mark.asyncio
+async def test_moonraker_reconnect_invalidates_cache_and_repushes_active_spool():
+    service = make_service(macro_variables={"spool_id"})
+    service.last_klipper_values = {"spool_id": 123}
+    service.http_session = FakeHttpSession(
+        [FakeSpoolmanResponse(200, representative_spool_payload())]
+    )
+    server = DisconnectingMoonrakerServer({"spool_id": 123})
+    server.printer.objects = FakeObjectsApi(
+        query_result={
+            "status": {
+                "gcode_macro SPOOLMAN": {
+                    "spool_id": -1,
+                }
+            }
+        }
+    )
+    service.server_factory = lambda _url: server
+
+    await service.moonraker_connection_cycle()
+
+    scripts = [script for script, _notify in server.printer.gcode.scripts]
+    assert scripts == [
+        "SET_GCODE_VARIABLE MACRO=SPOOLMAN VARIABLE=spool_id VALUE=123"
+    ]
+    assert service.last_klipper_values == {"spool_id": 123}
 
 
 def test_load_config_skips_invalid_toml_and_uses_next_existing_file(monkeypatch):

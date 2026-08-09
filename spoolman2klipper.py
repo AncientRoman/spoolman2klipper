@@ -41,7 +41,6 @@ SPOOL_VARS_DEFAULT: Dict[str, Any] = {
     "bed_temp": 0,
     "diameter": 0.0,
     "density": 0.0,
-    "remaining_weight": 0.0,
     "filament_weight": 0.0,
 }
 
@@ -65,6 +64,7 @@ class Spoolman2Klipper:  # pylint: disable=too-many-instance-attributes
         self.server_factory = Server
         self.is_closing = False
         self.macro_variables: Optional[Set[str]] = None
+        self.last_klipper_values: Dict[str, Any] = {}
         self.active_spool_id: Optional[str] = None
         self.active_spool_data: Optional[Dict[str, Any]] = None
         self.spoolman_connection_warning_sent = False
@@ -90,8 +90,6 @@ class Spoolman2Klipper:  # pylint: disable=too-many-instance-attributes
             or SPOOL_VARS_DEFAULT["bed_temp"],
             "diameter": filament.get("diameter") or SPOOL_VARS_DEFAULT["diameter"],
             "density": filament.get("density") or SPOOL_VARS_DEFAULT["density"],
-            "remaining_weight": data.get("remaining_weight")
-            or SPOOL_VARS_DEFAULT["remaining_weight"],
             "filament_weight": filament.get("weight")
             or SPOOL_VARS_DEFAULT["filament_weight"],
         }
@@ -127,6 +125,7 @@ class Spoolman2Klipper:  # pylint: disable=too-many-instance-attributes
 
         sent_count = 0
         skipped_variables = []
+        unchanged_variables = []
         failed_variables = []
         for variable_name, value in variables.items():
             if variable_name not in self.macro_variables:
@@ -138,9 +137,19 @@ class Spoolman2Klipper:  # pylint: disable=too-many-instance-attributes
                 )
                 continue
 
+            if (
+                variable_name in self.last_klipper_values
+                and self.last_klipper_values[variable_name] == value
+            ):
+                unchanged_variables.append(variable_name)
+                continue
+
             script = self.format_set_variable_gcode(variable_name, value)
             try:
                 await self._run_gcode(script)
+                # Cache only confirmed writes. A failed value remains dirty so the
+                # next Spoolman event retries it instead of silently losing state.
+                self.last_klipper_values[variable_name] = value
                 sent_count += 1
             except Exception as exc:  # pylint: disable=broad-exception-caught
                 failed_variables.append(variable_name)
@@ -149,6 +158,14 @@ class Spoolman2Klipper:  # pylint: disable=too-many-instance-attributes
                     variable_name,
                     exc,
                 )
+
+        if sent_count == 0 and unchanged_variables and not failed_variables:
+            logging.debug(
+                "Klipper variables for macro %s are unchanged; skipped %s undefined",
+                self.klipper_macro,
+                len(skipped_variables),
+            )
+            return
 
         if sent_count == 0:
             logging.warning(
@@ -264,6 +281,9 @@ class Spoolman2Klipper:  # pylint: disable=too-many-instance-attributes
         """Refresh macro state after Klipper becomes ready."""
 
         logging.info("Klipper is ready; refreshing %s macro state", self.klipper_macro)
+        # Klipper macro variables are volatile across restarts, so values confirmed
+        # before this ready event cannot be trusted even if their data is unchanged.
+        self.last_klipper_values.clear()
         await self.detect_macro_variables()
         if self.active_spool_data is not None:
             await self.push_klipper_variables(
@@ -417,6 +437,9 @@ class Spoolman2Klipper:  # pylint: disable=too-many-instance-attributes
             receive_task = await self.moonraker_server.ws_connect()
             logging.info("Connected to Moonraker websocket")
             self.register_moonraker_notification_handlers()
+            # A disconnect can hide a Klipper restart and its ready notification.
+            # Treat every new connection as having unknown volatile macro state.
+            self.last_klipper_values.clear()
             await self.detect_macro_variables()
 
             if self.sync_on_connect:
