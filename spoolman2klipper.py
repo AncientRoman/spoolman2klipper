@@ -525,7 +525,9 @@ class Spoolman2Klipper:  # pylint: disable=too-many-instance-attributes
     def run(self) -> None:
         """Run the long-lived service in the default async event loop."""
 
-        asyncio.get_event_loop().run_until_complete(self._routine())
+        # asyncio.get_event_loop() without a running loop is deprecated and
+        # raises on Python 3.14+; asyncio.run() creates and closes the loop.
+        asyncio.run(self._routine())
 
     @staticmethod
     def parse_spool_id_response(response: Dict[str, Any]) -> Optional[Union[int, str]]:

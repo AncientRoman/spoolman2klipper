@@ -334,6 +334,21 @@ def test_format_set_variable_gcode_survives_klipper_parsing(raw_name, expected):
     assert ast.literal_eval(params["VALUE"]) == expected
 
 
+def test_run_uses_asyncio_run(monkeypatch):
+    service = make_service()
+    monkeypatch.setattr(service, "_routine", AsyncMock())
+    started = []
+
+    def fake_run(coro):
+        started.append(coro)
+        coro.close()
+
+    monkeypatch.setattr(spoolman2klipper.asyncio, "run", fake_run)
+    service.run()
+
+    assert len(started) == 1
+
+
 def test_format_set_variable_gcode_leaves_numeric_values_unquoted():
     service = make_service()
 
