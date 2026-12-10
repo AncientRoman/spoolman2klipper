@@ -61,6 +61,11 @@ class Spoolman2Klipper:  # pylint: disable=too-many-instance-attributes
         self.sync_on_connect = service_config.get("sync_on_connect", True)
         self.reconnect_delay = float(service_config.get("reconnect_delay", 2.0))
         self.request_timeout = float(service_config.get("request_timeout", 5.0))
+        # How long to wait for Klipper to run one G-code command. Klipper queues
+        # commands behind long-running ones (e.g. heating in a start macro), so
+        # this is deliberately generous; it only stops a lost request from
+        # blocking later updates forever.
+        self.gcode_timeout = float(service_config.get("gcode_timeout", 300.0))
         self.server_factory = Server
         self.is_closing = False
         self.macro_variables: Optional[Set[str]] = None
@@ -152,6 +157,10 @@ class Spoolman2Klipper:  # pylint: disable=too-many-instance-attributes
                 self.last_klipper_values[variable_name] = value
                 sent_count += 1
             except Exception as exc:  # pylint: disable=broad-exception-caught
+                # A timed-out write may still run in Klipper later, so the
+                # value Klipper holds is unknown: forget it, so the next push
+                # resends instead of skipping a value that only looks current.
+                self.last_klipper_values.pop(variable_name, None)
                 failed_variables.append(variable_name)
                 logging.warning(
                     "Failed to update Klipper variable %s: %s",
@@ -363,9 +372,14 @@ class Spoolman2Klipper:  # pylint: disable=too-many-instance-attributes
         """Run one G-code script through Moonraker."""
 
         logging.info("Run in Klipper: %s", script)
-        await self.moonraker_server.printer.gcode.script(  # type: ignore[union-attr]
-            script=script,
-            _notification=False,
+        # Bounded wait, so a request lost in a dropped connection cannot block
+        # later updates forever.
+        await asyncio.wait_for(
+            self.moonraker_server.printer.gcode.script(  # type: ignore[union-attr]
+                script=script,
+                _notification=False,
+            ),
+            timeout=self.gcode_timeout,
         )
 
     async def _notify_mainsail(self, message: str, message_type: str = "error") -> bool:

@@ -2,6 +2,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 wheel
-jsonrpc-websocket==3.2.0
+jsonrpc-websocket==4.1.1
 aiohttp==3.13.5
 toml==0.10.2

@@ -377,6 +377,20 @@ async def test_run_gcode_waits_for_moonraker_result_instead_of_sending_notificat
 
 
 @pytest.mark.asyncio
+async def test_run_gcode_gives_up_after_gcode_timeout():
+    service = make_service()
+    service.gcode_timeout = 0.01
+
+    async def never_answers(**_kwargs):
+        await asyncio.sleep(3600)
+
+    service.moonraker_server.printer.gcode.script = never_answers
+
+    with pytest.raises(asyncio.TimeoutError):
+        await service._run_gcode("RESPOND MSG=test")
+
+
+@pytest.mark.asyncio
 async def test_spoolman_connection_failure_notifies_mainsail_once():
     service = FailingSpoolmanService(base_config(), aiohttp.ClientError("refused"))
     service.moonraker_server = FakeMoonrakerServer()
@@ -479,6 +493,18 @@ async def test_push_klipper_variables_retries_failed_values():
 
     assert service._run_gcode.await_count == 2
     assert service.last_klipper_values == {"material": "PETG"}
+
+
+@pytest.mark.asyncio
+async def test_failed_write_forgets_cached_value():
+    service = make_service(macro_variables={"material"})
+    service._run_gcode = AsyncMock(side_effect=[None, asyncio.TimeoutError(), None])
+    # The timed-out "PLA" write may still run in Klipper later, so the final
+    # "PLA+" must be sent again even though it matches the earlier value.
+    for material in ("PLA+", "PLA", "PLA+"):
+        await service.push_klipper_variables({"material": material})
+
+    assert service._run_gcode.await_count == 3
 
 
 @pytest.mark.asyncio
