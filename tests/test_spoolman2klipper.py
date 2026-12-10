@@ -185,6 +185,12 @@ def make_service(macro_variables=None):
     return service
 
 
+def sent_scripts(service):
+    """Return the G-code scripts sent through the fake Moonraker client."""
+
+    return [script for script, _ in service.moonraker_server.printer.gcode.scripts]
+
+
 def base_config():
     """Build a minimal service config for tests."""
 
@@ -657,6 +663,31 @@ async def test_spoolman_updated_event_logs_active_spool_refresh(caplog):
         )
 
     assert "Spoolman updated active spool 123" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_slow_lookup_for_old_spool_cannot_overwrite_newer_spool():
+    service = make_service(macro_variables={"spool_id", "material"})
+    old_spool_released = asyncio.Event()
+
+    async def fetch(spool_id):
+        if str(spool_id) == "1":
+            await old_spool_released.wait()
+            return {"id": 1, "filament": {"material": "PLA"}}
+        return {"id": 2, "filament": {"material": "PLA+"}}
+
+    service.fetch_spool_info = fetch
+    old = asyncio.create_task(service.notify_active_spool_set({"spool_id": 1}))
+    await asyncio.sleep(0)
+    new = asyncio.create_task(service.notify_active_spool_set({"spool_id": 2}))
+    await asyncio.sleep(0)
+    old_spool_released.set()
+    await asyncio.gather(old, new)
+
+    assert sent_scripts(service) == [
+        "SET_GCODE_VARIABLE MACRO=SPOOLMAN VARIABLE=spool_id VALUE=2",
+        "SET_GCODE_VARIABLE MACRO=SPOOLMAN VARIABLE=material VALUE=\"'PLA+'\"",
+    ]
 
 
 @pytest.mark.asyncio

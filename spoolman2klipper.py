@@ -73,6 +73,11 @@ class Spoolman2Klipper:  # pylint: disable=too-many-instance-attributes
         self.active_spool_id: Optional[str] = None
         self.active_spool_data: Optional[Dict[str, Any]] = None
         self.spoolman_connection_warning_sent = False
+        # Moonraker notifications and Spoolman events are handled in separate,
+        # concurrent tasks. This lock serialises everything that reads the
+        # active spool and writes Klipper variables, so an older, slower
+        # lookup can never overwrite data for a newer spool.
+        self.sync_lock = asyncio.Lock()
 
     def extract_spool_variables(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """Flatten the Spoolman spool payload into Klipper macro variables."""
@@ -200,7 +205,19 @@ class Spoolman2Klipper:  # pylint: disable=too-many-instance-attributes
 
         spool_id = params.get("spool_id")
         logging.info("Moonraker active spool changed to %s", spool_id)
+        # Record the newest selection before waiting for the lock, so a sync
+        # that is already running can tell it has been superseded.
         self.active_spool_id = normalize_spool_id(spool_id)
+        async with self.sync_lock:
+            await self._sync_active_spool()
+
+    async def _sync_active_spool(self) -> None:
+        """Fetch the current active spool and push it to Klipper.
+
+        Must be called with ``sync_lock`` held.
+        """
+
+        spool_id = self.active_spool_id
         if spool_id is None:
             self.active_spool_data = None
             logging.info("Clearing Klipper spool variables")
@@ -209,6 +226,14 @@ class Spoolman2Klipper:  # pylint: disable=too-many-instance-attributes
 
         logging.info("Fetching Spoolman data for active spool %s", spool_id)
         spool_data = await self.fetch_spool_info(spool_id)
+        if self.active_spool_id != spool_id:
+            logging.info(
+                "Active spool changed to %s while fetching spool %s; discarding it",
+                self.active_spool_id,
+                spool_id,
+            )
+            return
+
         if spool_data is None:
             logging.info("Spool ID %s not found, clearing Klipper variables", spool_id)
             self.active_spool_data = None
@@ -268,15 +293,21 @@ class Spoolman2Klipper:  # pylint: disable=too-many-instance-attributes
             return
 
         event_type = event.get("type")
-        if event_type == "updated":
-            logging.info("Spoolman updated active spool %s", spool_id)
-            self.active_spool_data = payload
-            await self.push_klipper_variables(self.extract_spool_variables(payload))
-        elif event_type == "deleted":
-            logging.info("Spoolman deleted active spool %s; clearing Klipper state", spool_id)
-            self.active_spool_id = None
-            self.active_spool_data = None
-            await self.push_klipper_variables(SPOOL_VARS_DEFAULT)
+        async with self.sync_lock:
+            # The active spool may have changed while waiting for the lock.
+            if normalize_spool_id(spool_id) != normalize_spool_id(self.active_spool_id):
+                return
+            if event_type == "updated":
+                logging.info("Spoolman updated active spool %s", spool_id)
+                self.active_spool_data = payload
+                await self.push_klipper_variables(self.extract_spool_variables(payload))
+            elif event_type == "deleted":
+                logging.info(
+                    "Spoolman deleted active spool %s; clearing Klipper state", spool_id
+                )
+                self.active_spool_id = None
+                self.active_spool_data = None
+                await self.push_klipper_variables(SPOOL_VARS_DEFAULT)
 
     async def handle_spoolman_status_changed(self, params: Dict[str, Any]) -> None:
         """Log Moonraker's view of its Spoolman connection state."""
@@ -290,15 +321,18 @@ class Spoolman2Klipper:  # pylint: disable=too-many-instance-attributes
         """Refresh macro state after Klipper becomes ready."""
 
         logging.info("Klipper is ready; refreshing %s macro state", self.klipper_macro)
-        # Klipper macro variables are volatile across restarts, so values confirmed
-        # before this ready event cannot be trusted even if their data is unchanged.
-        self.last_klipper_values.clear()
-        await self.detect_macro_variables()
-        if self.active_spool_data is not None:
-            await self.push_klipper_variables(
-                self.extract_spool_variables(self.active_spool_data)
-            )
-            return
+        async with self.sync_lock:
+            # Klipper macro variables are volatile across restarts, so values
+            # confirmed before this ready event cannot be trusted even if their
+            # data is unchanged.
+            self.last_klipper_values.clear()
+            await self.detect_macro_variables()
+            if self.active_spool_data is not None:
+                await self.push_klipper_variables(
+                    self.extract_spool_variables(self.active_spool_data)
+                )
+                return
+        # Outside the lock: sync_current_active_spool takes it itself.
         if self.sync_on_connect:
             await self.sync_current_active_spool()
 
