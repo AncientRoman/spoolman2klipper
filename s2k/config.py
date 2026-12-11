@@ -14,12 +14,9 @@ import toml
 
 PROGNAME = "spoolman2klipper"
 CFG_FILE = PROGNAME + ".cfg"
-CFG_SEARCH_PATHS = (
-    "~/printer_data/config/" + CFG_FILE,
-    "~/klipper_config/" + CFG_FILE,
-    "~/" + CFG_FILE,
-    "~/.config/" + PROGNAME + "/" + CFG_FILE,
-)
+# Moonraker's config folder by default. The installer passes the real one,
+# as Moonraker reports it, with --config-dir.
+DEFAULT_CONFIG_DIR = "~/printer_data/config"
 LOG_LEVEL_NAMES = ("debug", "info", "warning", "error")
 # A macro name is one word in G-code; anything else would break MACRO=.
 _MACRO_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
@@ -157,30 +154,23 @@ def parse_settings(config: Mapping[str, Any]) -> Tuple[Settings, List[str]]:
     return Settings(**values), problems
 
 
-def config_search_paths() -> List[str]:
-    """Return the config file locations, in the order they are tried."""
+def config_file_path(config_dir: Optional[str] = None) -> str:
+    """The config file in config_dir, or in the default config folder."""
 
-    script_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    paths = [os.path.expanduser(path) for path in CFG_SEARCH_PATHS]
-    paths.append(os.path.join(script_dir, CFG_FILE))
-    return paths
+    return os.path.join(os.path.expanduser(config_dir or DEFAULT_CONFIG_DIR), CFG_FILE)
 
 
-def load_config() -> Tuple[Optional[Dict[str, Any]], Optional[str], List[str]]:
-    """Load the first readable config file.
+def load_config(path: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """Load the config file at path.
 
-    Returns the parsed config (None if no file could be read), the path it
-    came from, and errors for files that exist but couldn't be read, so they
-    can be logged once logging is set up.
+    Returns the parsed config, or None if there is no readable file, and an
+    error if the file exists but couldn't be read, to log once logging is up.
     """
 
-    errors: List[str] = []
-    for path in config_search_paths():
-        if not os.path.exists(path):
-            continue
-        try:
-            with open(path, "r", encoding="utf-8") as file_pointer:
-                return toml.load(file_pointer), path, errors
-        except (OSError, toml.TomlDecodeError) as exc:
-            errors.append(f"Failed to load config from {path}: {exc}")
-    return None, None, errors
+    if not os.path.exists(path):
+        return None, None
+    try:
+        with open(path, "r", encoding="utf-8") as file_pointer:
+            return toml.load(file_pointer), None
+    except (OSError, toml.TomlDecodeError) as exc:
+        return None, f"Failed to load config from {path}: {exc}"

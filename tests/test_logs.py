@@ -12,7 +12,6 @@ import re
 
 import pytest
 
-from s2k import logs
 from s2k.logs import (
     QUIET_LIBRARY_LOGGERS,
     RolloverFileHandler,
@@ -38,23 +37,13 @@ def fixture_isolated_logging():
         logging.getLogger(name).setLevel(logging.NOTSET)
 
 
-def test_resolve_log_file_prefers_directory_with_existing_klipper_log(
-    tmp_path, monkeypatch
-):
-    fake_home = tmp_path / "home"
-    logs_dir = fake_home / "klipper_logs"
-    logs_dir.mkdir(parents=True)
-    (logs_dir / "moonraker.log").write_text("existing log\n", encoding="utf-8")
+def test_resolve_log_file(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
 
-    def fake_expanduser(path):
-        if path.startswith("~/"):
-            return str(fake_home / path[2:])
-        return path
-
-    monkeypatch.setattr(logs.os.path, "expanduser", fake_expanduser)
-
-    assert resolve_log_file() == str(logs_dir / "spoolman2klipper.log")
-    assert resolve_log_file("/var/log/s2k.log") == "/var/log/s2k.log"
+    default = str(tmp_path / "printer_data" / "logs" / "spoolman2klipper.log")
+    assert resolve_log_file() == default
+    assert resolve_log_file(None, "/data/logs") == "/data/logs/spoolman2klipper.log"
+    assert resolve_log_file("/var/log/s2k.log", "/data/logs") == "/var/log/s2k.log"
 
 
 @pytest.mark.usefixtures("isolated_logging")

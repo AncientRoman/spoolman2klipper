@@ -154,17 +154,27 @@ chmod +x scripts/install-service.sh
 ```
 
 > [!NOTE]
-> Do NOT run the installer with `sudo` directly. The script runs user-level tasks (creating the Python virtual environment) as your standard user to prevent permission issues, and will request `sudo` access automatically when registering the systemd system service.
+> Run the installer as your normal user, not with `sudo`. It asks for `sudo`
+> only to install the systemd service.
 
-The installer script automatically handles:
-- Creating the Python virtual environment (`venv`) and installing all dependencies.
-- Generating, copying, and starting the `spoolman2klipper` systemd service.
+The installer is short and prints each step as it goes. It:
+1. Asks Moonraker where its config and logs folders are. If Moonraker doesn't
+   answer, it uses `~/printer_data/config` and `~/printer_data/logs`.
+2. Creates the Python virtual environment (`venv`) and installs the
+   dependencies.
+3. Copies `spoolman2klipper.cfg` into the config folder, unless it's already
+   there.
+4. Installs, enables, and starts the `spoolman2klipper` systemd service, which
+   runs as your user.
+5. Adds the service to `moonraker.asvc` so Moonraker can manage it.
 
-To force a specific service user during installation, you can set the environment variable:
+It finishes by printing an `[update_manager]` block for `moonraker.conf`.
+Running it again updates the install and keeps your config file.
 
-```sh
-SPOOLMAN2KLIPPER_USER=mks ./scripts/install-service.sh
-```
+The service runs as the user who ran the installer.
+
+To install the service by hand instead, fill in the placeholders in
+`spoolman2klipper.service`; the comments at its top show the steps.
 
 ### 3. Configure Moonraker & spoolman2klipper
 
@@ -204,7 +214,7 @@ Out of the box, `spoolman2klipper` runs with default settings which connect to M
 
 If you need to customize any settings (for example, if you run Spoolman or Moonraker on a different port/host), you can place a configuration file directly into your printer's config folder. This makes it easily editable directly from the Mainsail/Fluidd web UI file manager!
 
-During installation, the installer automatically copies the default configuration file `spoolman2klipper.cfg` to your Klipper configuration directory (e.g., `~/printer_data/config/spoolman2klipper.cfg`). It does this by checking standard locations, or searching for the directory containing `printer.cfg` or `moonraker.conf`.
+During installation, the installer copies the default configuration file `spoolman2klipper.cfg` into Moonraker's config folder (usually `~/printer_data/config/spoolman2klipper.cfg`). The service reads it from the folder given to it with `--config-dir`, which the installer sets to that same folder.
 
 If you need to manually copy it (for example, if you deleted it or are performing a manual setup):
 
@@ -236,8 +246,8 @@ request_timeout = 5.0
 # generous; it only stops a lost request from blocking later updates.
 gcode_timeout = 300.0
 
-# Optional dedicated service log file. Leave commented to auto-detect the
-# Klipper log directory and write ~/printer_data/logs/spoolman2klipper.log.
+# Optional log file path. Leave commented to write spoolman2klipper.log
+# in Moonraker's logs folder (usually ~/printer_data/logs).
 # log_file = "~/printer_data/logs/spoolman2klipper.log"
 
 # How much detail to write to the log: "debug", "info", "warning" or "error".
@@ -253,16 +263,11 @@ sudo systemctl restart spoolman2klipper
 
 ### Logs
 
-`spoolman2klipper` writes a dedicated timestamped log file to:
-
-```text
-~/printer_data/logs/spoolman2klipper.log
-```
-
-If your printer stores `klippy.log`, `moonraker.log`, or `crowsnest.log` in
-another common log directory, the service writes `spoolman2klipper.log` beside
-those files instead. You can force a specific path with the optional `log_file`
-setting in `spoolman2klipper.cfg`.
+`spoolman2klipper` writes `spoolman2klipper.log` to Moonraker's logs folder
+(usually `~/printer_data/logs`), so it shows up in Mainsail and Fluidd next to
+`klippy.log`. The installer passes the folder to the service with
+`--log-dir`. You can choose another file with the optional `log_file` setting
+in `spoolman2klipper.cfg`.
 
 The log rotates the same way Moonraker's `moonraker.log` does: at midnight
 the current file is renamed to `spoolman2klipper.log.YYYY-MM-DD` and the last
@@ -296,12 +301,15 @@ chmod +x scripts/uninstall-service.sh
 ./scripts/uninstall-service.sh
 ```
 
-The uninstallation script will:
-- Stop, disable, and delete the `spoolman2klipper` systemd service.
-- Delete the Python virtual environment (`venv`).
+It reads the folders from the installed service, then removes everything the
+installer set up:
+- The `spoolman2klipper` systemd service, after stopping and disabling it.
+- Its entry in `moonraker.asvc`.
+- The Python virtual environment (`venv`).
+- `spoolman2klipper.cfg` and the `spoolman2klipper.log` files.
 
-> [!NOTE]
-> The uninstallation script automatically detects your Klipper configuration directory and removes the `spoolman2klipper.cfg` configuration file if it exists.
+It leaves the cloned folder in place. Remove the `[update_manager
+spoolman2klipper]` section from `moonraker.conf` yourself if you added one.
 
 ## Development
 

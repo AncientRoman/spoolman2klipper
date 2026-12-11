@@ -9,17 +9,17 @@ import pathlib
 
 import pytest
 
-from s2k.config import Settings, load_config, parse_settings
+from s2k.config import Settings, config_file_path, load_config, parse_settings
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 
 
 def test_shipped_config_file_parses_without_problems():
-    config, path, errors = load_config_from(REPO / "spoolman2klipper.cfg")
+    config, error = load_config(str(REPO / "spoolman2klipper.cfg"))
 
     settings, problems = parse_settings(config)
 
-    assert (path, errors, problems) == (str(REPO / "spoolman2klipper.cfg"), [], [])
+    assert (error, problems) == (None, [])
     assert settings == Settings()
 
 
@@ -114,44 +114,42 @@ def test_unknown_settings_and_missing_section_are_reported():
     assert problems == ["No [spoolman2klipper] section in the config; using defaults"]
 
 
-def load_config_from(*paths, monkeypatch=None):
-    """Run load_config() with the given search paths."""
+def test_config_file_path(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
 
-    patcher = monkeypatch or pytest.MonkeyPatch()
-    try:
-        patcher.setattr(
-            "s2k.config.config_search_paths", lambda: [str(path) for path in paths]
-        )
-        return load_config()
-    finally:
-        if monkeypatch is None:
-            patcher.undo()
+    assert config_file_path("/data/config") == "/data/config/spoolman2klipper.cfg"
+    assert config_file_path() == str(
+        tmp_path / "printer_data" / "config" / "spoolman2klipper.cfg"
+    )
 
 
-def test_load_config_skips_invalid_toml_and_uses_next_file(tmp_path):
-    broken = tmp_path / "broken.cfg"
-    broken.write_text('invalid = "unterminated', encoding="utf-8")
-    good = tmp_path / "good.cfg"
-    good.write_text("[spoolman2klipper]\nspoolman_url = 'http://s'\n", encoding="utf-8")
+def test_load_config_reads_the_file(tmp_path):
+    path = tmp_path / "spoolman2klipper.cfg"
+    path.write_text("[spoolman2klipper]\nspoolman_url = 'http://s'\n", encoding="utf-8")
 
-    config, path, errors = load_config_from(tmp_path / "absent.cfg", broken, good)
-
-    assert config == {"spoolman2klipper": {"spoolman_url": "http://s"}}
-    assert path == str(good)
-    assert len(errors) == 1 and str(broken) in errors[0]
+    assert load_config(str(path)) == (
+        {"spoolman2klipper": {"spoolman_url": "http://s"}},
+        None,
+    )
 
 
-def test_load_config_skips_unreadable_file(tmp_path):
-    directory = tmp_path / "a directory.cfg"
+def test_load_config_without_the_file_returns_none(tmp_path):
+    assert load_config(str(tmp_path / "absent.cfg")) == (None, None)
+
+
+def test_load_config_reports_invalid_toml(tmp_path):
+    path = tmp_path / "spoolman2klipper.cfg"
+    path.write_text('invalid = "unterminated', encoding="utf-8")
+
+    config, error = load_config(str(path))
+
+    assert config is None and str(path) in error
+
+
+def test_load_config_reports_unreadable_file(tmp_path):
+    directory = tmp_path / "spoolman2klipper.cfg"
     directory.mkdir()
-    good = tmp_path / "good.cfg"
-    good.write_text("[spoolman2klipper]\n", encoding="utf-8")
 
-    config, path, errors = load_config_from(directory, good)
+    config, error = load_config(str(directory))
 
-    assert (config, path) == ({"spoolman2klipper": {}}, str(good))
-    assert len(errors) == 1
-
-
-def test_load_config_without_any_file_returns_none(tmp_path):
-    assert load_config_from(tmp_path / "absent.cfg") == (None, None, [])
+    assert config is None and error

@@ -1,154 +1,123 @@
-#!/usr/bin/env sh
+#!/bin/sh
 
 # SPDX-FileCopyrightText: 2026 BlueBell-XA
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+# Installs spoolman2klipper as a systemd service.
+# Run it as your normal user; it asks for sudo only to install the service.
+# Running it again updates an existing install and keeps your config file.
+# The service runs as the user who ran this script.
+
 set -eu
 
-SERVICE_NAME="spoolman2klipper"
-SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-REPO_DIR=$(CDPATH= cd -- "${SCRIPT_DIR}/.." && pwd)
+SERVICE=spoolman2klipper
+REPO_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+VENV="$REPO_DIR/venv"
+SERVICE_FILE="/etc/systemd/system/$SERVICE.service"
+SERVICE_USER=$(id -un)
 
-# Prevent running with sudo directly if a regular user invoked it
-if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
-    echo "Error: Please run this script as a normal user, not with sudo/root." >&2
-    echo "The script will request sudo permissions when installing systemd service files." >&2
+fail() {
+    echo "Error: $*" >&2
     exit 1
-fi
-
-SERVICE_USER=${SPOOLMAN2KLIPPER_USER:-${SUDO_USER:-$(id -un)}}
-USER_HOME=$(getent passwd "${SERVICE_USER}" | cut -d: -f6)
-
-if [ -z "${USER_HOME}" ]; then
-    echo "Unable to determine home directory for user ${SERVICE_USER}" >&2
-    exit 1
-fi
-
-# Helper to find Klipper configuration directories (where printer.cfg/moonraker.conf are located)
-find_klipper_config_dirs() {
-    candidate_dirs=$(
-        (
-            for dir in "${USER_HOME}/printer_data/config" "${USER_HOME}/klipper_config"; do
-                if [ -d "${dir}" ]; then
-                    echo "${dir}"
-                fi
-            done
-            find "${USER_HOME}" -maxdepth 3 \( -name "printer.cfg" -o -name "moonraker.conf" \) 2>/dev/null | while read -r file; do
-                if [ -n "${file}" ]; then
-                    dirname "${file}"
-                fi
-            done
-        ) | sort -u | grep -v '^$'
-    )
-
-    if [ -z "${candidate_dirs}" ]; then
-        echo "${USER_HOME}/printer_data/config"
-    else
-        echo "${candidate_dirs}"
-    fi
 }
 
-# Helper to find Moonraker's .asvc file (typically in the same directory as moonraker.conf)
-find_moonraker_asvc() {
-    candidate_files=$(
-        (
-            # Check standard locations first
-            for dir in "${USER_HOME}/printer_data" "${USER_HOME}"; do
-                if [ -f "${dir}/moonraker.asvc" ]; then
-                    echo "${dir}/moonraker.asvc"
-                fi
-            done
-            # Search for moonraker.asvc in subdirectories
-            find "${USER_HOME}" -maxdepth 3 -name "moonraker.asvc" 2>/dev/null
-        ) | head -1
-    )
+[ -z "${SUDO_USER:-}" ] || fail "run this as your normal user, not with sudo; it asks for sudo when needed."
+# Use sudo for the system changes, unless you are logged in as root.
+SUDO=sudo
+[ "$(id -u)" -ne 0 ] || SUDO=
+[ -z "$SUDO" ] || command -v sudo >/dev/null || fail "sudo is needed to install the service."
+[ -f "$REPO_DIR/$SERVICE.service" ] || fail "$REPO_DIR/$SERVICE.service is missing; is this a complete clone?"
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' ||
+    fail "Python 3.10 or newer is needed; this is $(python3 --version 2>&1)."
 
-    echo "${candidate_files}"
-}
-
-PYTHON_BIN="${REPO_DIR}/venv/bin/python3"
-SERVICE_SCRIPT="${REPO_DIR}/spoolman2klipper.py"
-SERVICE_PATH="/etc/systemd/system/${SERVICE_NAME}.service"
-
-if [ ! -f "${SERVICE_SCRIPT}" ]; then
-    echo "Service script not found: ${SERVICE_SCRIPT}" >&2
-    exit 1
+echo "1/5 Asking Moonraker where its config and logs folders are..."
+# This asks the Moonraker on the default port. The service is installed
+# once per machine, so a second printer instance isn't supported.
+FOLDERS=$(python3 - <<'EOF' 2>/dev/null || true
+import json, urllib.request
+url = "http://localhost:7125/server/files/roots"
+roots = json.load(urllib.request.urlopen(url, timeout=5))["result"]
+paths = {root["name"]: root["path"] for root in roots}
+print(paths["config"])
+print(paths["logs"])
+EOF
+)
+CONFIG_DIR=$(echo "$FOLDERS" | sed -n 1p)
+LOG_DIR=$(echo "$FOLDERS" | sed -n 2p)
+if [ -z "$CONFIG_DIR" ] || [ -z "$LOG_DIR" ]; then
+    echo "    Moonraker didn't answer; using the default folders."
+    CONFIG_DIR="$HOME/printer_data/config"
+    LOG_DIR="$HOME/printer_data/logs"
 fi
+echo "    Config: $CONFIG_DIR"
+echo "    Logs:   $LOG_DIR"
 
-# 1. Create Python virtual environment and install dependencies
-PY_CHECK='import sys; sys.exit(sys.version_info < (3, 10))'
-if ! python3 -c "${PY_CHECK}"; then
-    echo "Error: spoolman2klipper needs Python 3.10 or newer; found $(python3 --version 2>&1)." >&2
-    exit 1
+echo "2/5 Installing the Python packages into $VENV..."
+if [ -x "$VENV/bin/python3" ] && ! "$VENV/bin/python3" -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
+    echo "    The existing venv uses an older Python; recreating it."
+    rm -rf "$VENV"
 fi
-# An existing venv keeps the Python it was created with.
-if [ -x "${PYTHON_BIN}" ] && ! "${PYTHON_BIN}" -c "${PY_CHECK}"; then
-    echo "Error: ${REPO_DIR}/venv uses $("${PYTHON_BIN}" --version 2>&1); spoolman2klipper needs 3.10 or newer." >&2
-    echo "Remove it (rm -rf ${REPO_DIR}/venv) and run this script again." >&2
-    exit 1
+if [ ! -x "$VENV/bin/python3" ]; then
+    python3 -m venv "$VENV" || fail "couldn't create the venv. Install venv support with: sudo apt install python3-venv"
 fi
-if [ ! -x "${PYTHON_BIN}" ]; then
-    echo "Creating virtual environment at ${REPO_DIR}/venv..."
-    python3 -m venv "${REPO_DIR}/venv"
-fi
-echo "Installing/updating dependencies..."
-"${REPO_DIR}/venv/bin/pip" install --upgrade pip setuptools wheel
-"${REPO_DIR}/venv/bin/pip" install -r "${REPO_DIR}/requirements.txt"
+"$VENV/bin/pip" install --upgrade pip || fail "couldn't update pip; see the messages above."
+"$VENV/bin/pip" install -r "$REPO_DIR/requirements.txt" || fail "couldn't install the Python packages; see the messages above."
 
-# 2. Copy configuration file to Klipper config directories
-CONFIG_DIRS=$(find_klipper_config_dirs)
-echo "${CONFIG_DIRS}" | while read -r config_dir; do
-    if [ -n "${config_dir}" ]; then
-        target_cfg="${config_dir}/spoolman2klipper.cfg"
-        if [ ! -f "${target_cfg}" ]; then
-            echo "Copying default configuration to ${target_cfg}..."
-            mkdir -p "${config_dir}"
-            cp "${REPO_DIR}/spoolman2klipper.cfg" "${target_cfg}"
-        else
-            echo "Configuration file already exists at ${target_cfg}, skipping copy."
-        fi
-    fi
-done
-
-# 3. Determine sudo commands to copy/enable service
-SUDO=""
-if [ "$(id -u)" -ne 0 ]; then
-    if command -v sudo >/dev/null 2>&1; then
-        SUDO="sudo"
-    else
-        echo "Error: sudo is required to install systemd service, but was not found." >&2
-        exit 1
-    fi
-fi
-
-TEMP_SERVICE=$(mktemp)
-sed \
-    -e "s#__SERVICE_USER__#${SERVICE_USER}#g" \
-    -e "s#__REPO_DIR__#${REPO_DIR}#g" \
-    -e "s#__PYTHON_BIN__#${PYTHON_BIN}#g" \
-    -e "s#__SERVICE_SCRIPT__#${SERVICE_SCRIPT}#g" \
-    "${REPO_DIR}/spoolman2klipper.service" > "${TEMP_SERVICE}"
-
-echo "Installing systemd service to ${SERVICE_PATH}..."
-$SUDO cp "${TEMP_SERVICE}" "${SERVICE_PATH}"
-rm -f "${TEMP_SERVICE}"
-
-echo "Enabling and starting systemd service..."
-$SUDO systemctl daemon-reload
-$SUDO systemctl enable "${SERVICE_NAME}"
-$SUDO systemctl restart "${SERVICE_NAME}"
-
-# 4. Add service to Moonraker's allowed services list
-MOONRAKER_ASVC=$(find_moonraker_asvc)
-if [ -n "${MOONRAKER_ASVC}" ] && [ -f "${MOONRAKER_ASVC}" ]; then
-    if ! grep -q "^${SERVICE_NAME}$" "${MOONRAKER_ASVC}"; then
-        echo "Adding ${SERVICE_NAME} to Moonraker's allowed services list at ${MOONRAKER_ASVC}..."
-        echo "${SERVICE_NAME}" >> "${MOONRAKER_ASVC}"
-    fi
+echo "3/5 Setting up the config file..."
+mkdir -p "$CONFIG_DIR" "$LOG_DIR"
+if [ -f "$CONFIG_DIR/$SERVICE.cfg" ]; then
+    echo "    Keeping your existing $CONFIG_DIR/$SERVICE.cfg"
 else
-    echo "Warning: moonraker.asvc not found. Moonraker may not be able to manage this service automatically."
+    cp "$REPO_DIR/$SERVICE.cfg" "$CONFIG_DIR/$SERVICE.cfg"
+    echo "    Created $CONFIG_DIR/$SERVICE.cfg"
 fi
 
-echo "Installed and started ${SERVICE_NAME} successfully for user ${SERVICE_USER}."
+echo "4/5 Installing and starting the systemd service (needs sudo)..."
+echo "    Running it as $SERVICE_USER"
+# Fill in the placeholders in spoolman2klipper.service and install it,
+# without the template's comments. escape() protects sed's special
+# characters in the values.
+escape() { printf '%s' "$1" | sed 's/[|&\\]/\\&/g'; }
+sed -e '/^#/d' \
+    -e "s|__USER__|$(escape "$SERVICE_USER")|g" \
+    -e "s|__REPO_DIR__|$(escape "$REPO_DIR")|g" \
+    -e "s|__CONFIG_DIR__|$(escape "$CONFIG_DIR")|g" \
+    -e "s|__LOG_DIR__|$(escape "$LOG_DIR")|g" \
+    "$REPO_DIR/$SERVICE.service" | $SUDO tee "$SERVICE_FILE" >/dev/null ||
+    fail "couldn't write $SERVICE_FILE."
+$SUDO chmod 644 "$SERVICE_FILE"
+$SUDO systemctl daemon-reload
+$SUDO systemctl enable "$SERVICE" || fail "couldn't enable the service."
+$SUDO systemctl restart "$SERVICE" || fail "the service didn't start; see: journalctl -u $SERVICE"
 
+echo "5/5 Letting Moonraker manage the service..."
+# moonraker.asvc lives in Moonraker's data folder, which is usually just
+# above the config folder. Moonraker reports the real path of a symlinked
+# config folder, so also look in the standard place.
+ASVC="$(dirname "$CONFIG_DIR")/moonraker.asvc"
+[ -f "$ASVC" ] || ASVC="$HOME/printer_data/moonraker.asvc"
+if [ ! -f "$ASVC" ]; then
+    echo "    Skipped: $ASVC not found."
+elif grep -qx "$SERVICE" "$ASVC"; then
+    echo "    Already listed in $ASVC"
+else
+    # Start on a new line if the file doesn't end with one.
+    [ -z "$(tail -c1 "$ASVC")" ] || echo >>"$ASVC"
+    echo "$SERVICE" >>"$ASVC"
+    echo "    Added to $ASVC"
+    echo "    Restart Moonraker to pick this up: ${SUDO:+sudo }systemctl restart moonraker"
+fi
 
+echo
+echo "Done: $SERVICE is running. Its log is $LOG_DIR/$SERVICE.log"
+echo
+echo "For updates in Mainsail or Fluidd, add this to moonraker.conf:"
+echo
+echo "[update_manager $SERVICE]"
+echo "type: git_repo"
+echo "path: $REPO_DIR"
+echo "origin: $(git -C "$REPO_DIR" remote get-url origin 2>/dev/null || echo "<your repository URL>")"
+echo "primary_branch: $(git -C "$REPO_DIR" symbolic-ref --short HEAD 2>/dev/null || echo main)"
+echo "virtualenv: $VENV"
+echo "requirements: requirements.txt"
+echo "managed_services: $SERVICE"

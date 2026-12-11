@@ -1,123 +1,73 @@
-#!/usr/bin/env sh
+#!/bin/sh
 
 # SPDX-FileCopyrightText: 2026 BlueBell-XA
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+# Removes everything install-service.sh set up: the systemd service, its
+# entry in moonraker.asvc, the venv, the config file and the log files.
+# Run it as your normal user; it asks for sudo only to remove the service.
+
 set -eu
 
-SERVICE_NAME="spoolman2klipper"
-SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-REPO_DIR=$(CDPATH= cd -- "${SCRIPT_DIR}/.." && pwd)
+SERVICE=spoolman2klipper
+REPO_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+VENV="$REPO_DIR/venv"
+SERVICE_FILE="/etc/systemd/system/$SERVICE.service"
 
-# Prevent running with sudo directly if a regular user invoked it
-if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
-    echo "Error: Please run this script as a normal user, not with sudo/root." >&2
-    echo "The script will request sudo permissions when removing systemd service files." >&2
+fail() {
+    echo "Error: $*" >&2
     exit 1
-fi
-
-SERVICE_USER=${SPOOLMAN2KLIPPER_USER:-${SUDO_USER:-$(id -un)}}
-USER_HOME=$(getent passwd "${SERVICE_USER}" | cut -d: -f6)
-
-if [ -z "${USER_HOME}" ]; then
-    echo "Unable to determine home directory for user ${SERVICE_USER}" >&2
-    exit 1
-fi
-
-# Helper to find Klipper configuration directories (where printer.cfg/moonraker.conf are located)
-find_klipper_config_dirs() {
-    candidate_dirs=$(
-        (
-            for dir in "${USER_HOME}/printer_data/config" "${USER_HOME}/klipper_config"; do
-                if [ -d "${dir}" ]; then
-                    echo "${dir}"
-                fi
-            done
-            find "${USER_HOME}" -maxdepth 3 \( -name "printer.cfg" -o -name "moonraker.conf" \) 2>/dev/null | while read -r file; do
-                if [ -n "${file}" ]; then
-                    dirname "${file}"
-                fi
-            done
-        ) | sort -u | grep -v '^$'
-    )
-
-    if [ -z "${candidate_dirs}" ]; then
-        echo "${USER_HOME}/printer_data/config"
-    else
-        echo "${candidate_dirs}"
-    fi
 }
 
-# Helper to find Moonraker's .asvc file (typically in the same directory as moonraker.conf)
-find_moonraker_asvc() {
-    candidate_files=$(
-        (
-            # Check standard locations first
-            for dir in "${USER_HOME}/printer_data" "${USER_HOME}"; do
-                if [ -f "${dir}/moonraker.asvc" ]; then
-                    echo "${dir}/moonraker.asvc"
-                fi
-            done
-            # Search for moonraker.asvc in subdirectories
-            find "${USER_HOME}" -maxdepth 3 -name "moonraker.asvc" 2>/dev/null
-        ) | head -1
-    )
+[ -z "${SUDO_USER:-}" ] || fail "run this as your normal user, not with sudo; it asks for sudo when needed."
+# Use sudo for the system changes, unless you are logged in as root.
+SUDO=sudo
+[ "$(id -u)" -ne 0 ] || SUDO=
+[ -z "$SUDO" ] || command -v sudo >/dev/null || fail "sudo is needed to remove the service."
 
-    echo "${candidate_files}"
-}
-
-SERVICE_PATH="/etc/systemd/system/${SERVICE_NAME}.service"
-
-# Determine sudo commands
-SUDO=""
-if [ "$(id -u)" -ne 0 ]; then
-    if command -v sudo >/dev/null 2>&1; then
-        SUDO="sudo"
-    else
-        echo "Error: sudo is required to remove systemd service, but was not found." >&2
-        exit 1
-    fi
+echo "1/5 Reading the config and logs folders from $SERVICE_FILE..."
+# The installer wrote them into the service's ExecStart line.
+CONFIG_DIR=$(sed -n 's/.*--config-dir "\([^"]*\)".*/\1/p' "$SERVICE_FILE" 2>/dev/null || true)
+LOG_DIR=$(sed -n 's/.*--log-dir "\([^"]*\)".*/\1/p' "$SERVICE_FILE" 2>/dev/null || true)
+if [ -z "$CONFIG_DIR" ] || [ -z "$LOG_DIR" ]; then
+    echo "    Not found there; using the default folders."
+    CONFIG_DIR="$HOME/printer_data/config"
+    LOG_DIR="$HOME/printer_data/logs"
 fi
+echo "    Config: $CONFIG_DIR"
+echo "    Logs:   $LOG_DIR"
 
-# 1. Stop, disable, and remove systemd service
-if systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null || [ -f "${SERVICE_PATH}" ]; then
-    echo "Stopping and disabling systemd service..."
-    $SUDO systemctl stop "${SERVICE_NAME}" || true
-    $SUDO systemctl disable "${SERVICE_NAME}" || true
-fi
-
-if [ -f "${SERVICE_PATH}" ]; then
-    echo "Removing systemd service file..."
-    $SUDO rm -f "${SERVICE_PATH}"
+echo "2/5 Stopping and removing the systemd service (needs sudo)..."
+if [ -f "$SERVICE_FILE" ]; then
+    $SUDO systemctl disable --now "$SERVICE" || true
+    $SUDO rm -f "$SERVICE_FILE"
     $SUDO systemctl daemon-reload
+    echo "    Removed $SERVICE_FILE"
+else
+    echo "    Not installed."
 fi
 
-# 2. Remove service from Moonraker's allowed services list
-MOONRAKER_ASVC=$(find_moonraker_asvc)
-if [ -n "${MOONRAKER_ASVC}" ] && [ -f "${MOONRAKER_ASVC}" ]; then
-    if grep -q "^${SERVICE_NAME}$" "${MOONRAKER_ASVC}"; then
-        echo "Removing ${SERVICE_NAME} from Moonraker's allowed services list at ${MOONRAKER_ASVC}..."
-        sed -i "/^${SERVICE_NAME}$/d" "${MOONRAKER_ASVC}"
-    fi
+echo "3/5 Removing it from Moonraker's managed services..."
+# moonraker.asvc lives in Moonraker's data folder, which is usually just
+# above the config folder. Moonraker reports the real path of a symlinked
+# config folder, so also look in the standard place.
+ASVC="$(dirname "$CONFIG_DIR")/moonraker.asvc"
+[ -f "$ASVC" ] || ASVC="$HOME/printer_data/moonraker.asvc"
+if [ -f "$ASVC" ] && grep -qx "$SERVICE" "$ASVC"; then
+    sed -i "/^$SERVICE\$/d" "$ASVC"
+    echo "    Removed from $ASVC"
+else
+    echo "    Not listed."
 fi
 
-# 3. Remove virtualenv
-if [ -d "${REPO_DIR}/venv" ]; then
-    echo "Removing virtual environment at ${REPO_DIR}/venv..."
-    rm -rf "${REPO_DIR}/venv"
-fi
+echo "4/5 Removing the venv..."
+rm -rf "$VENV"
+echo "    Removed $VENV"
 
-# 4. Remove configuration file from Klipper config directories
-CONFIG_DIRS=$(find_klipper_config_dirs)
-echo "${CONFIG_DIRS}" | while read -r config_dir; do
-    if [ -n "${config_dir}" ]; then
-        target_cfg="${config_dir}/spoolman2klipper.cfg"
-        if [ -f "${target_cfg}" ]; then
-            echo "Removing configuration file at ${target_cfg}..."
-            rm -f "${target_cfg}"
-        fi
-    fi
-done
+echo "5/5 Removing the config file and logs..."
+rm -f "$CONFIG_DIR/$SERVICE.cfg" "$LOG_DIR/$SERVICE.log" "$LOG_DIR/$SERVICE.log."*
+echo "    Removed $CONFIG_DIR/$SERVICE.cfg and $LOG_DIR/$SERVICE.log*"
 
-echo "spoolman2klipper has been successfully uninstalled."
-
+echo
+echo "Done. If you added an [update_manager $SERVICE] section to"
+echo "moonraker.conf, remove it too. This folder ($REPO_DIR) is left in place."

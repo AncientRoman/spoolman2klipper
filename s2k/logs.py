@@ -24,29 +24,19 @@ LOG_LEVELS = {
 # Third-party loggers stay at INFO or above even in debug mode, so "debug"
 # only adds this service's own detail (e.g. every Spoolman spool update).
 QUIET_LIBRARY_LOGGERS = ("aiohttp", "asyncio", "jsonrpc_base", "jsonrpc_websocket")
-LOG_MARKER_FILES = ("klippy.log", "moonraker.log", "crowsnest.log")
-LOG_DIR_CANDIDATES = (
-    "~/printer_data/logs",
-    "~/klipper_logs",
-    "~/logs",
-)
+# Moonraker's logs folder by default, where Mainsail and Fluidd show logs.
+# The installer passes the real one, as Moonraker reports it, with --log-dir.
+DEFAULT_LOG_DIR = "~/printer_data/logs"
 
 
-def resolve_log_file(configured_log_file: Optional[str] = None) -> str:
-    """Resolve the log file path into Klipper's visible log directory."""
+def resolve_log_file(
+    configured_log_file: Optional[str] = None, log_dir: Optional[str] = None
+) -> str:
+    """The log file: the log_file setting if set, else in log_dir."""
 
     if configured_log_file:
         return os.path.expanduser(configured_log_file)
-
-    for log_dir in LOG_DIR_CANDIDATES:
-        expanded_dir = os.path.expanduser(log_dir)
-        if any(
-            os.path.exists(os.path.join(expanded_dir, marker_file))
-            for marker_file in LOG_MARKER_FILES
-        ):
-            return os.path.join(expanded_dir, LOG_FILE)
-
-    return os.path.join(os.path.expanduser(LOG_DIR_CANDIDATES[0]), LOG_FILE)
+    return os.path.join(os.path.expanduser(log_dir or DEFAULT_LOG_DIR), LOG_FILE)
 
 
 class RolloverFileHandler(logging.handlers.TimedRotatingFileHandler):

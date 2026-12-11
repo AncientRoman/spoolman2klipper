@@ -1,23 +1,33 @@
 # SPDX-FileCopyrightText: 2026 BlueBell-XA
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Template source for scripts/install-service.sh.
-# Do not copy this file directly to /etc/systemd/system without replacing
-# the __...__ placeholders.
+# systemd unit for spoolman2klipper. scripts/install-service.sh fills in the
+# __...__ placeholders and installs it for you.
+#
+# To install it by hand instead, replace each placeholder, then:
+#   sudo cp spoolman2klipper.service /etc/systemd/system/
+#   sudo chmod 644 /etc/systemd/system/spoolman2klipper.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now spoolman2klipper
+#
+#   __USER__        user to run as, e.g. pi
+#   __REPO_DIR__    this folder, e.g. /home/pi/spoolman2klipper
+#   __CONFIG_DIR__  Moonraker's config folder, e.g. /home/pi/printer_data/config
+#   __LOG_DIR__     Moonraker's logs folder, e.g. /home/pi/printer_data/logs
 
 [Unit]
-Description=Starts spoolman2klipper
+Description=spoolman2klipper: Spoolman spool data for Klipper macros
 Documentation=https://github.com/BlueBell-XA/spoolman2klipper
 After=moonraker.service network-online.target
 Wants=network-online.target
 
-[Install]
-WantedBy=multi-user.target
-
 [Service]
 Type=simple
-User=__SERVICE_USER__
+User=__USER__
 WorkingDirectory=__REPO_DIR__
-ExecStart=__PYTHON_BIN__ __SERVICE_SCRIPT__
+ExecStart="__REPO_DIR__/venv/bin/python3" "__REPO_DIR__/spoolman2klipper.py" --config-dir "__CONFIG_DIR__" --log-dir "__LOG_DIR__"
 Restart=always
 RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
