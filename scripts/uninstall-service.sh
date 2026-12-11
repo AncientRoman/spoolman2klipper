@@ -19,7 +19,8 @@ fail() {
     exit 1
 }
 
-[ -z "${SUDO_USER:-}" ] || fail "run this as your normal user, not with sudo; it asks for sudo when needed."
+# Deny "sudo ./script", SUDO_USER is set after "sudo su user" so cant use just that
+[ "$(id -u)" -ne 0 ] || [ -z "${SUDO_USER:-}" ] || fail "run this without sudo; you will be prompted for your password when needed."
 # Use sudo for the system changes, unless you are logged in as root.
 SUDO=sudo
 [ "$(id -u)" -ne 0 ] || SUDO=
