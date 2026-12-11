@@ -32,7 +32,6 @@ class Settings:  # pylint: disable=too-many-instance-attributes
     moonraker_url: str = "ws://localhost:7125/websocket"
     spoolman_url: str = "http://localhost:7912/api"
     klipper_macro: str = "SPOOLMAN"
-    sync_on_connect: bool = True
     reconnect_delay: float = 2.0
     request_timeout: float = 5.0
     # How long to wait for Klipper to run one update. Klipper queues commands
@@ -74,12 +73,6 @@ def _macro_name(value: Any) -> str:
     raise ValueError("expected a single macro name")
 
 
-def _boolean(value: Any) -> bool:
-    if isinstance(value, bool):
-        return value
-    raise ValueError("expected true or false")
-
-
 def _number(minimum: float) -> Callable[[Any], float]:
     def validate(value: Any) -> float:
         number: Optional[float] = None
@@ -115,7 +108,6 @@ _VALIDATORS: Dict[str, Callable[[Any], Any]] = {
     "moonraker_url": _url("ws", "wss", "http", "https"),
     "spoolman_url": _url("http", "https"),
     "klipper_macro": _macro_name,
-    "sync_on_connect": _boolean,
     # 0 would reconnect in a tight loop while Moonraker or Spoolman is down.
     "reconnect_delay": _number(0.1),
     "request_timeout": _number(0.1),
@@ -128,8 +120,6 @@ _VALIDATORS: Dict[str, Callable[[Any], Any]] = {
 def _describe_default(value: Any) -> str:
     if value is None:
         return "the default"
-    if isinstance(value, bool):
-        return str(value).lower()
     return repr(value)
 
 

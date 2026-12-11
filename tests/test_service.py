@@ -93,19 +93,6 @@ async def test_spool_missing_from_spoolman_writes_defaults_and_status_none():
 
 
 @pytest.mark.asyncio
-async def test_without_sync_on_connect_waits_for_a_notification():
-    service, klipper, _ = make_service(active="1", sync_on_connect=False)
-
-    assert await service.sync() is Outcome.WAIT
-    assert not klipper.scripts and not klipper.spool_id_calls
-
-    notify(service, 2)
-    await service.sync()
-
-    assert klipper.values == spool_values(2)
-
-
-@pytest.mark.asyncio
 async def test_spool_change_writes_only_the_values_that_differ():
     service, klipper, _ = make_service(active="1")
     await service.sync()
@@ -207,6 +194,20 @@ async def test_failed_refresh_of_same_spool_keeps_its_values():
 
 
 @pytest.mark.asyncio
+async def test_spool_changed_while_moonraker_was_disconnected_is_picked_up():
+    service, klipper, _ = make_service(active="1")
+    await service.sync()
+
+    service.on_moonraker_disconnected(klipper)
+    klipper.active_spool = "2"  # changed meanwhile; the notification was missed
+    service.on_moonraker_connected(klipper)
+    await service.sync()
+
+    assert klipper.values == spool_values(2)
+    assert klipper.spool_id_calls == 2
+
+
+@pytest.mark.asyncio
 async def test_unseen_klipper_restart_is_repaired_without_spoolman():
     service, klipper, spoolman = make_service(active="1")
     await service.sync()
@@ -220,21 +221,6 @@ async def test_unseen_klipper_restart_is_repaired_without_spoolman():
 
     assert klipper.values == spool_values(1)
     assert spoolman.calls == ["1"]  # the cached data was still current
-
-
-@pytest.mark.asyncio
-async def test_without_sync_on_connect_a_reconnect_rewrites_cached_values():
-    service, klipper, _ = make_service(active="1", sync_on_connect=False)
-    notify(service, 1)
-    await service.sync()
-
-    klipper.restart()  # unseen while Moonraker was disconnected
-    service.on_moonraker_disconnected(klipper)
-    service.on_moonraker_connected(klipper)
-    await service.sync()
-
-    assert klipper.values == spool_values(1)
-    assert klipper.spool_id_calls == 0
 
 
 @pytest.mark.asyncio

@@ -45,6 +45,8 @@ leave Klipper with an older spool's data. In practice:
   reconnect), its values are kept.
 - Edits in Spoolman to the active spool, its filament or its vendor reach
   Klipper as soon as Spoolman reports them.
+- At startup and after every Moonraker reconnect, the active spool is read
+  from Moonraker, so a spool change made while disconnected isn't missed.
 - After a Klipper restart or a Moonraker reconnect, the last known values are
   written again. After a Spoolman reconnect the spool is looked up again, so
   edits made while that connection was down are picked up too.
@@ -222,9 +224,6 @@ spoolman_url = "http://localhost:7912/api"
 
 # Klipper holder macro name that receives SET_GCODE_VARIABLE updates.
 klipper_macro = "SPOOLMAN"
-
-# Query Moonraker for the current active spool when this service starts.
-sync_on_connect = true
 
 # Seconds to wait before reconnecting to Moonraker or Spoolman.
 reconnect_delay = 2.0

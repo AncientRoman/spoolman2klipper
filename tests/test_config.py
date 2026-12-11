@@ -30,7 +30,6 @@ def test_empty_config_uses_documented_defaults():
     assert settings.moonraker_url == "ws://localhost:7125/websocket"
     assert settings.spoolman_url == "http://localhost:7912/api"
     assert settings.klipper_macro == "SPOOLMAN"
-    assert settings.sync_on_connect is True
     assert (settings.reconnect_delay, settings.request_timeout) == (2.0, 5.0)
     assert settings.gcode_timeout == 300.0
     assert (settings.log_file, settings.log_level) == (None, "info")
@@ -43,7 +42,6 @@ def test_valid_settings_are_used():
                 "moonraker_url": "ws://printer:7125/websocket/",
                 "spoolman_url": "http://spoolman:7912/api/",
                 "klipper_macro": "FILAMENT",
-                "sync_on_connect": False,
                 "reconnect_delay": 0.5,
                 "request_timeout": "2.5",
                 "gcode_timeout": 60,
@@ -58,7 +56,6 @@ def test_valid_settings_are_used():
         moonraker_url="ws://printer:7125/websocket",
         spoolman_url="http://spoolman:7912/api",
         klipper_macro="FILAMENT",
-        sync_on_connect=False,
         reconnect_delay=0.5,
         request_timeout=2.5,
         gcode_timeout=60.0,
@@ -81,7 +78,6 @@ def test_valid_settings_are_used():
         ("spoolman_url", "ws://spoolman:7912/api"),
         ("klipper_macro", "MY MACRO"),
         ("klipper_macro", "SPOOLMAN;M112"),
-        ("sync_on_connect", "yes"),
         ("reconnect_delay", -1),
         ("reconnect_delay", 0),
         ("request_timeout", 0),

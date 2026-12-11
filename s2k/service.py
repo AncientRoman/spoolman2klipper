@@ -129,8 +129,8 @@ class Spoolman2Klipper:  # pylint: disable=too-many-instance-attributes
 
         # What should be true, written by the event handlers.
         self._selection: Optional[str] = None
-        # False until Moonraker's active spool is known (at startup, and after
-        # a reconnect when sync_on_connect is on).
+        # False until Moonraker's active spool is known: at startup, and after
+        # every reconnect, since it may have changed meanwhile.
         self._selection_known = False
         self._selection_version = 0
         self._lookup: Optional[Lookup] = None
@@ -357,9 +357,8 @@ class Spoolman2Klipper:  # pylint: disable=too-many-instance-attributes
         # and a spool change made in the meantime; Klipper's state is asked
         # for before writing.
         self._reset_klipper_state()
-        if self.settings.sync_on_connect:
-            self._selection_known = False
-            self._selection_version += 1
+        self._selection_known = False
+        self._selection_version += 1
         self._changed()
         self._console_needs_update()
 
@@ -418,9 +417,8 @@ class Spoolman2Klipper:  # pylint: disable=too-many-instance-attributes
         if self._selection_known:
             return Outcome.DONE
         client = self.moonraker
-        if client is None or not self.settings.sync_on_connect:
-            # Learned from the next notification (or connection) instead.
-            return Outcome.WAIT
+        if client is None:
+            return Outcome.WAIT  # Asked for once Moonraker connects.
 
         version = self._selection_version
         try:
