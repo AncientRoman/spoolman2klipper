@@ -3,7 +3,7 @@
 # SPDX-FileCopyrightText: 2026 BlueBell-XA
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# pylint: disable=missing-function-docstring,protected-access,too-few-public-methods
+# pylint: disable=missing-function-docstring,protected-access,too-few-public-methods,too-many-lines
 
 import ast
 import asyncio
@@ -18,7 +18,12 @@ import aiohttp
 import pytest
 
 import spoolman2klipper
-from spoolman2klipper import SPOOL_VARS_DEFAULT, Spoolman2Klipper, load_config
+from spoolman2klipper import (
+    LOOKUP_RETRY_MIN_DELAY,
+    SPOOL_VARS_DEFAULT,
+    Spoolman2Klipper,
+    load_config,
+)
 
 
 class FakeSpoolmanResponse:
@@ -688,6 +693,165 @@ async def test_slow_lookup_for_old_spool_cannot_overwrite_newer_spool():
         "SET_GCODE_VARIABLE MACRO=SPOOLMAN VARIABLE=spool_id VALUE=2",
         "SET_GCODE_VARIABLE MACRO=SPOOLMAN VARIABLE=material VALUE=\"'PLA+'\"",
     ]
+
+
+@pytest.mark.asyncio
+async def test_failed_lookup_clears_previous_spool_and_resync_recovers():
+    service = make_service(macro_variables={"spool_id", "material"})
+    # fetch_spool_info returns (not raises) the exception on failure.
+    responses = iter(
+        [
+            {"id": 1, "filament": {"material": "PLA+"}},
+            aiohttp.ClientError("refused"),
+            {"id": 2, "filament": {"material": "PLA"}},
+        ]
+    )
+
+    async def fetch(_spool_id):
+        return next(responses)
+
+    service.fetch_spool_info = fetch
+    await service.notify_active_spool_set({"spool_id": 1})
+    await service.notify_active_spool_set({"spool_id": 2})
+
+    # Spool 1's data must not survive a failed lookup for spool 2.
+    assert sent_scripts(service)[-2:] == [
+        "SET_GCODE_VARIABLE MACRO=SPOOLMAN VARIABLE=spool_id VALUE=-1",
+        "SET_GCODE_VARIABLE MACRO=SPOOLMAN VARIABLE=material VALUE=\"''\"",
+    ]
+
+    await service.resync_if_needed()
+    await service.resync_if_needed()  # data is current now: no further lookup
+
+    assert sent_scripts(service)[-2:] == [
+        "SET_GCODE_VARIABLE MACRO=SPOOLMAN VARIABLE=spool_id VALUE=2",
+        "SET_GCODE_VARIABLE MACRO=SPOOLMAN VARIABLE=material VALUE=\"'PLA'\"",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_failed_refresh_of_same_spool_keeps_its_values():
+    service = make_service(macro_variables={"spool_id", "material"})
+    responses = iter(
+        [{"id": 1, "filament": {"material": "PLA+"}}, aiohttp.ClientError("refused")]
+    )
+
+    async def fetch(_spool_id):
+        return next(responses)
+
+    service.fetch_spool_info = fetch
+    await service.notify_active_spool_set({"spool_id": 1})
+    # Same spool again, e.g. the resync after a Moonraker reconnect.
+    await service.notify_active_spool_set({"spool_id": 1})
+
+    assert sent_scripts(service) == [
+        "SET_GCODE_VARIABLE MACRO=SPOOLMAN VARIABLE=spool_id VALUE=1",
+        "SET_GCODE_VARIABLE MACRO=SPOOLMAN VARIABLE=material VALUE=\"'PLA+'\"",
+    ]
+    assert service.active_spool_data is not None
+    assert not service.lookup_failed
+
+
+@pytest.mark.asyncio
+async def test_failed_refresh_after_reconnect_resends_kept_values():
+    service = make_service(macro_variables={"spool_id", "material"})
+    responses = iter(
+        [{"id": 1, "filament": {"material": "PLA+"}}, aiohttp.ClientError("refused")]
+    )
+
+    async def fetch(_spool_id):
+        return next(responses)
+
+    service.fetch_spool_info = fetch
+    await service.notify_active_spool_set({"spool_id": 1})
+    # A Moonraker reconnect forgets what Klipper holds (it may have restarted).
+    service.last_klipper_values.clear()
+    await service.notify_active_spool_set({"spool_id": 1})
+
+    writes = [
+        "SET_GCODE_VARIABLE MACRO=SPOOLMAN VARIABLE=spool_id VALUE=1",
+        "SET_GCODE_VARIABLE MACRO=SPOOLMAN VARIABLE=material VALUE=\"'PLA+'\"",
+    ]
+    assert sent_scripts(service) == writes + writes
+
+
+@pytest.fixture(name="recorded_sleeps")
+def fixture_recorded_sleeps(monkeypatch):
+    """Make asyncio.sleep instant and record the requested delays."""
+
+    delays = []
+    real_sleep = asyncio.sleep
+
+    async def fake_sleep(delay, *args, **kwargs):
+        delays.append(delay)
+        await real_sleep(0, *args, **kwargs)
+
+    monkeypatch.setattr(spoolman2klipper.asyncio, "sleep", fake_sleep)
+    return delays
+
+
+@pytest.mark.asyncio
+async def test_failed_lookup_retries_with_capped_backoff(recorded_sleeps):
+    service = make_service(macro_variables={"spool_id", "material"})
+    failures = [aiohttp.ClientError("timeout")] * 6
+    responses = iter([*failures, {"id": 1, "filament": {"material": "PLA+"}}])
+
+    async def fetch(_spool_id):
+        return next(responses)
+
+    service.fetch_spool_info = fetch
+    await service.notify_active_spool_set({"spool_id": 1})
+    await service.lookup_retry_task  # no websocket reconnect involved
+
+    assert recorded_sleeps == [5.0, 10.0, 20.0, 40.0, 60.0, 60.0]
+    assert not service.lookup_failed
+    assert sent_scripts(service)[-1].endswith("VARIABLE=material VALUE=\"'PLA+'\"")
+
+
+@pytest.mark.asyncio
+async def test_new_failure_restarts_backoff_from_minimum(recorded_sleeps):
+    service = make_service(macro_variables={"spool_id"})
+    service.fetch_spool_info = AsyncMock(return_value=aiohttp.ClientError("timeout"))
+
+    def retry_delays():
+        return [delay for delay in recorded_sleeps if delay]  # skip test yields
+
+    await service.notify_active_spool_set({"spool_id": 1})
+    for _ in range(1000):  # let the first backoff escalate
+        if max(retry_delays(), default=0) >= 40.0:
+            break
+        await asyncio.sleep(0)
+    await service.notify_active_spool_set({"spool_id": 2})
+    recorded_sleeps.clear()
+    for _ in range(1000):
+        if retry_delays():
+            break
+        await asyncio.sleep(0)
+    await service.notify_active_spool_set({"spool_id": None})  # stop retrying
+
+    assert retry_delays()[0] == LOOKUP_RETRY_MIN_DELAY
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("next_result", ["cleared", "not_found"])
+async def test_lookup_retry_stops_when_spool_is_cleared_or_deleted(
+    recorded_sleeps, next_result
+):
+    service = make_service(macro_variables={"spool_id"})
+    service.fetch_spool_info = AsyncMock(return_value=aiohttp.ClientError("timeout"))
+    await service.notify_active_spool_set({"spool_id": 1})
+    retry_task = service.lookup_retry_task
+    if next_result == "cleared":
+        await service.notify_active_spool_set({"spool_id": None})
+    else:
+        service.fetch_spool_info.return_value = None  # 404: deleted, not unreachable
+
+    # Clearing the spool cancels the retry; a 404 lets it finish.
+    await asyncio.gather(retry_task, return_exceptions=True)
+
+    assert retry_task.done()
+    assert len(recorded_sleeps) <= 1
+    assert not service.lookup_failed
 
 
 @pytest.mark.asyncio

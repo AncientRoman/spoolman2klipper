@@ -24,6 +24,10 @@ CFG_DIR = "~/.config/" + PROGNAME
 CFG_FILE = PROGNAME + ".cfg"
 DEFAULT_KLIPPER_MACRO = "SPOOLMAN"
 LOG_FILE = PROGNAME + ".log"
+# Backoff for retrying a Spoolman lookup that failed (timeout, 5xx, ...):
+# 5 s, 10 s, 20 s, 40 s, then every 60 s until it succeeds.
+LOOKUP_RETRY_MIN_DELAY = 5.0
+LOOKUP_RETRY_MAX_DELAY = 60.0
 LOG_MARKER_FILES = ("klippy.log", "moonraker.log", "crowsnest.log")
 LOG_DIR_CANDIDATES = (
     "~/printer_data/logs",
@@ -78,6 +82,9 @@ class Spoolman2Klipper:  # pylint: disable=too-many-instance-attributes
         # active spool and writes Klipper variables, so an older, slower
         # lookup can never overwrite data for a newer spool.
         self.sync_lock = asyncio.Lock()
+        # True while the active spool's lookup has failed and is being retried.
+        self.lookup_failed = False
+        self.lookup_retry_task: Optional[asyncio.Task] = None
 
     def extract_spool_variables(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """Flatten the Spoolman spool payload into Klipper macro variables."""
@@ -218,6 +225,7 @@ class Spoolman2Klipper:  # pylint: disable=too-many-instance-attributes
         """
 
         spool_id = self.active_spool_id
+        self._stop_lookup_retry()
         if spool_id is None:
             self.active_spool_data = None
             logging.info("Clearing Klipper spool variables")
@@ -241,16 +249,83 @@ class Spoolman2Klipper:  # pylint: disable=too-many-instance-attributes
             return
 
         if isinstance(spool_data, Exception):
-            logging.info(
-                "Attempt to fetch Spoolman data for spool %s failed: %s",
+            current = self.active_spool_data or {}
+            if normalize_spool_id(current.get("id")) == spool_id:
+                # The cached data for this spool is still correct: keep it.
+                # Push it too, since after a Moonraker reconnect Klipper may
+                # have restarted unseen; values it already holds are skipped.
+                logging.warning(
+                    "Attempt to refresh Spoolman data for spool %s failed: %s; "
+                    "keeping its current values",
+                    spool_id,
+                    spool_data,
+                )
+                await self.push_klipper_variables(self.extract_spool_variables(current))
+                return
+            # Don't leave the previous spool's data in Klipper: macros would
+            # silently use the wrong material/temperatures. Clear it instead and
+            # retry, both with a backoff and when the Spoolman websocket
+            # reconnects (the HTTP lookup can fail while the websocket is up).
+            logging.warning(
+                "Attempt to fetch Spoolman data for spool %s failed: %s; "
+                "clearing Klipper variables until Spoolman is reachable",
                 spool_id,
                 spool_data,
             )
+            self.active_spool_data = None
+            self.lookup_failed = True
+            self._schedule_lookup_retry()
+            await self.push_klipper_variables(SPOOL_VARS_DEFAULT)
             return
 
         self.active_spool_data = spool_data
         logging.info("Updating Klipper spool variables for active spool %s", spool_id)
         await self.push_klipper_variables(self.extract_spool_variables(spool_data))
+
+    async def resync_if_needed(self) -> None:
+        """Retry the active spool lookup if the last attempt did not succeed."""
+
+        async with self.sync_lock:
+            if self.active_spool_id is not None and self.active_spool_data is None:
+                logging.info(
+                    "Retrying Spoolman lookup for spool %s", self.active_spool_id
+                )
+                await self._sync_active_spool()
+
+    def _stop_lookup_retry(self) -> None:
+        """Mark the lookup as no longer failed and stop a pending retry.
+
+        A new failure then starts a fresh backoff instead of waiting out the
+        previous one. The retry loop never cancels itself: a sync it runs
+        just clears the flag, and the loop exits on its next check.
+        """
+
+        self.lookup_failed = False
+        task = self.lookup_retry_task
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+            # Cancellation only completes later; forget the task now so a
+            # failure in this same sync can start a fresh retry loop.
+            self.lookup_retry_task = None
+
+    def _schedule_lookup_retry(self) -> None:
+        """Start the retry loop for a failed lookup, unless it is running."""
+
+        if self.lookup_retry_task is None or self.lookup_retry_task.done():
+            self.lookup_retry_task = asyncio.create_task(self._lookup_retry_loop())
+
+    async def _lookup_retry_loop(self) -> None:
+        """Retry a failed lookup with a capped exponential backoff.
+
+        Stops once a lookup succeeds, the spool is cleared or deleted, or the
+        service is closing.
+        """
+
+        delay = LOOKUP_RETRY_MIN_DELAY
+        while self.lookup_failed and not self.is_closing:
+            await asyncio.sleep(delay)
+            await self.resync_if_needed()
+            delay = min(delay * 2, LOOKUP_RETRY_MAX_DELAY)
 
     async def fetch_spool_info(
         self, spool_id: Union[int, str]
@@ -300,6 +375,7 @@ class Spoolman2Klipper:  # pylint: disable=too-many-instance-attributes
             if event_type == "updated":
                 logging.info("Spoolman updated active spool %s", spool_id)
                 self.active_spool_data = payload
+                self._stop_lookup_retry()
                 await self.push_klipper_variables(self.extract_spool_variables(payload))
             elif event_type == "deleted":
                 logging.info(
@@ -307,6 +383,7 @@ class Spoolman2Klipper:  # pylint: disable=too-many-instance-attributes
                 )
                 self.active_spool_id = None
                 self.active_spool_data = None
+                self._stop_lookup_retry()
                 await self.push_klipper_variables(SPOOL_VARS_DEFAULT)
 
     async def handle_spoolman_status_changed(self, params: Dict[str, Any]) -> None:
@@ -548,6 +625,9 @@ class Spoolman2Klipper:  # pylint: disable=too-many-instance-attributes
             timeout=self.request_timeout,
         ) as websocket:
             logging.info("Connected to Spoolman websocket")
+            # A lookup that failed while Spoolman was unreachable is retried
+            # now. Spool events are buffered by the websocket in the meantime.
+            await self.resync_if_needed()
             async for message in websocket:
                 if message.type == aiohttp.WSMsgType.TEXT:
                     try:
@@ -566,8 +646,8 @@ class Spoolman2Klipper:  # pylint: disable=too-many-instance-attributes
                 await asyncio.gather(moonraker_task, spoolman_task)
             finally:
                 self.is_closing = True
-                for task in (moonraker_task, spoolman_task):
-                    if not task.done():
+                for task in (moonraker_task, spoolman_task, self.lookup_retry_task):
+                    if task is not None and not task.done():
                         task.cancel()
 
     def run(self) -> None:
