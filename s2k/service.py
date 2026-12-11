@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2025 Sebastian Andersson <sebastian@bittr.nu>
 # SPDX-FileCopyrightText: 2026 BlueBell-XA
+# SPDX-FileCopyrightText: 2026 AncientRoman
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """The agent: keeps a Klipper macro in step with the active Spoolman spool.

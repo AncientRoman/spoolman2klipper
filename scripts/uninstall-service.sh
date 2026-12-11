@@ -1,6 +1,7 @@
 #!/bin/sh
 
 # SPDX-FileCopyrightText: 2026 BlueBell-XA
+# SPDX-FileCopyrightText: 2026 AncientRoman
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Removes everything install-service.sh set up: the systemd service, its
@@ -38,7 +39,7 @@ fi
 echo "    Config: $CONFIG_DIR"
 echo "    Logs:   $LOG_DIR"
 
-echo "2/5 Stopping and removing the systemd service (needs sudo)..."
+echo "2/5 Stopping and removing the systemd service (requires sudo)..."
 if [ -f "$SERVICE_FILE" ]; then
     $SUDO systemctl disable --now "$SERVICE" || true
     $SUDO rm -f "$SERVICE_FILE"
@@ -48,7 +49,7 @@ else
     echo "    Not installed."
 fi
 
-echo "3/5 Removing it from Moonraker's managed services..."
+echo "3/5 Removing from Moonraker's managed services..."
 # moonraker.asvc lives in Moonraker's data folder, which is usually just
 # above the config folder. Moonraker reports the real path of a symlinked
 # config folder, so also look in the standard place.
@@ -61,14 +62,15 @@ else
     echo "    Not listed."
 fi
 
-echo "4/5 Removing the venv..."
+echo "4/5 Removing venv..."
 rm -rf "$VENV"
 echo "    Removed $VENV"
 
-echo "5/5 Removing the config file and logs..."
+echo "5/5 Removing config file and logs..."
 rm -f "$CONFIG_DIR/$SERVICE.cfg" "$LOG_DIR/$SERVICE.log" "$LOG_DIR/$SERVICE.log."*
 echo "    Removed $CONFIG_DIR/$SERVICE.cfg and $LOG_DIR/$SERVICE.log*"
 
 echo
-echo "Done. If you added an [update_manager $SERVICE] section to"
-echo "moonraker.conf, remove it too. This folder ($REPO_DIR) is left in place."
+echo "Done"
+echo "    If you added an [update_manager $SERVICE] section to moonraker.conf, remove it too."
+echo "    This folder ($REPO_DIR) and your SPOOLMAN macro are left in place."

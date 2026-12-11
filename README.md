@@ -1,67 +1,65 @@
 <!--
 SPDX-FileCopyrightText: 2025 Sebastian Andersson <sebastian@bittr.nu>
 SPDX-FileCopyrightText: 2026 BlueBell-XA
+SPDX-FileCopyrightText: 2026 AncientRoman
 
 SPDX-License-Identifier: GPL-3.0-or-later
 -->
 
 # spoolman2klipper
 
-`spoolman2klipper` is a small Moonraker client service that copies the active
+`spoolman2klipper` is a small Moonraker client (agent) service that copies the active
 Spoolman spool and filament metadata into Klipper macro variables.
 
-It exists so other Klipper macros can synchronously read filament data such as
-material, colour, recommended hotend temperature, bed temperature, diameter,
+This allows other Klipper macros to synchronously read filament data such as
+material, colour, hotend temperature, bed temperature, diameter,
 density, and filament weight.
+
+This fork is a rewrite of BlueBell-XA's [update/revision](https://github.com/BlueBell-XA/spoolman2klipper) of Sebastian's [original](https://github.com/bofh69/spool2klipper). This rewrite makes a significant architectural change to reduce race conditions and increase robustness. I've also fixed a few bugs and added a couple of minor features.
+
 
 ## How It Works
 
 The service:
 
-- connects to Moonraker over websocket and listens for `active_spool_set`
-  notifications and Klipper restarts
-- connects to Spoolman's websocket and listens for changes to the active
-  spool, its filament and its vendor
+- connects to Moonraker via websocket and listens for `active_spool_set` notifications and Klipper restarts
+- connects to Spoolman's websocket and listens for changes to the active spool, its filament, and its vendor
 - fetches the active spool from Spoolman's API when needed
-- writes a fixed set of fields into one Klipper holder macro with
-  `SET_GCODE_VARIABLE`
+- writes the spool's data to a Klipper holder macro with `SET_GCODE_VARIABLE`
 
 The default holder macro is `SPOOLMAN`. Missing macros or missing variables are
-skipped, so you can define only the variables you actually use.
+skipped, so you can define only the variables you use.
 
-Notifications and events only record what Klipper should hold; a single
-worker does all the fetching and writing, so a slow or failed request can never
-leave Klipper with an older spool's data. In practice:
+Notifications and events only record what Klipper should hold, and a single worker does all the fetching and writing.
+Thus, a slow or failed request can never leave Klipper with an older spool's data. In practice:
 
-- All changed variables are written in one script. Klipper runs a script
-  without letting other G-code in between, so a macro never sees some
-  variables from the old spool and some from the new one.
+- All changed variables are written in one script, so a macro never sees some
+  variables from an old spool and some from a new one.
 - Only variables whose value changed are written. Spoolman's usage updates
   while printing send nothing to Klipper unless the spool's data changed.
 - If the lookup for a newly selected spool fails, the variables are cleared
-  (and `status` is `error`) rather than keeping the previous spool's data, and
-  the lookup is retried after 5, 10, 20 and 40 seconds, then every minute.
+  (and `status` is `error`) rather than keeping the previous spool's data. The
+  lookup is retried after 5, 10, 20 and 40 seconds, then every minute.
 - If a refresh of the spool Klipper already holds fails (e.g. after a
-  reconnect), its values are kept.
-- Edits in Spoolman to the active spool, its filament or its vendor reach
+  reconnect), the values are kept.
+- Edits in Spoolman to the active spool, its filament, or its vendor reach
   Klipper as soon as Spoolman reports them.
 - At startup and after every Moonraker reconnect, the active spool is read
   from Moonraker, so a spool change made while disconnected isn't missed.
 - After a Klipper restart or a Moonraker reconnect, the last known values are
   written again. After a Spoolman reconnect the spool is looked up again, so
-  edits made while that connection was down are picked up too.
+  edits made while that connection was down are picked up as well.
 - While Klipper isn't ready (shut down, starting up, or the printer is
-  powered off) nothing is sent to it, so no errors appear in the console; the
-  values are written as soon as it is ready again.
-- If Spoolman can't be reached, the printer console says so, and says so
-  again when it's back. At startup (e.g. while a slow Pi boots and Spoolman
-  starts after this service) that waits a minute, so a normal boot shows
-  nothing; later outages show straight away.
+  powered off) nothing is sent to it, so no errors appear in the console. The
+  values are written as soon as Klipper is ready.
+- Spoolman going down or reconnecting is shown in the printer console.
+  Every disconnect and problem is written to a log file which can log routine activity as well.
+  Macros can check the `status` [variable](#variables) to check for valid spool data.
+
 
 ## Klipper Macro
 
-Add this holder macro to your Klipper config, or copy
-`klipper-example-macros.cfg`.
+Add this holder macro to your Klipper config:
 
 ```ini
 [gcode_macro SPOOLMAN]
@@ -78,13 +76,19 @@ variable_density: 0.0
 variable_filament_weight: 0.0
 variable_status: ""
 gcode:
-  {action_respond_info("Spoolman data holder macro")}
+  ;Print all variables. Not necessary but useful for testing
+  {% set spool = printer["gcode_macro SPOOLMAN"] %}
+  {% set lines = [] %}
+  {% for name, value in spool.items()|sort %}
+    {% set _ = lines.append("%s = %r" % (name, value)) %}
+  {% endfor %}
+  {action_respond_info("SPOOLMAN:\n" ~ lines|join("\n"))}
 ```
 
 Other macros can then read the values:
 
 ```ini
-[gcode_macro PRINT_START]
+[gcode_macro PRINT_START_EXAMPLE]
 gcode:
   {% set spool = printer["gcode_macro SPOOLMAN"] %}
   {% if spool.status == "error" %}
@@ -99,9 +103,10 @@ gcode:
 ```
 
 A spool change reaches Klipper once Spoolman has answered, usually well
-under a second. G-code that runs right after selecting a spool (for example a
+under a second. However, G-code that runs right after selecting a spool (for example a
 start macro in the same file that selects it) may still see the previous
 spool's values.
+
 
 ## Variables
 
@@ -115,8 +120,8 @@ spool's values.
 - `diameter`
 - `density`
 - `filament_weight`
-- `status` (optional) tells macros what the other variables mean:
-  - `ok`: they hold the active spool's data
+- `status`
+  - `ok`: other variables hold the active spool's data
   - `none`: no spool is selected, or the selected spool doesn't exist in
     Spoolman; the variables hold the defaults
   - `error`: a spool is selected but Spoolman couldn't be reached; the
@@ -124,8 +129,6 @@ spool's values.
   - empty (the macro's default, `""`): `spoolman2klipper` hasn't updated the
     macro since Klipper started (e.g. the service isn't running)
 
-  Write empty string defaults as `""`: Klipper reads `"''"` as the
-  two-character string `''`.
 
 ## Installation & Setup
 
@@ -134,14 +137,14 @@ To install `spoolman2klipper` on your Klipper-based 3D printer, follow these ste
 Requirements:
 - Klipper v0.13 or newer. Older versions cut a command's parameters at `#`,
   `;` or `*` even inside quotes, so names containing them wouldn't be written.
-- Python 3.10 or newer, as current Moonraker needs too.
+- Python 3.10 or newer, which current Moonraker requires too.
 
 ### 1. Clone the Repository
-Log in to your printer's terminal (e.g. via SSH) as your standard user (usually `pi`, `mks`, `debian`, etc.) and run:
+Log in to your printer's terminal (e.g. via SSH) as your klipper service user and run:
 
 ```sh
 cd ~
-git clone https://github.com/BlueBell-XA/spoolman2klipper.git
+git clone https://github.com/AncientRoman/spoolman2klipper.git
 cd spoolman2klipper
 ```
 
@@ -154,11 +157,11 @@ chmod +x scripts/install-service.sh
 ```
 
 > [!NOTE]
-> Run the installer as your normal user, not with `sudo`. It asks for `sudo`
-> only to install the systemd service.
+> Run the installer as your normal user, not with `sudo`.
+> It will run `sudo` and ask for your password to install the systemd service.
 
 The installer is short and prints each step as it goes. It:
-1. Asks Moonraker where its config and logs folders are. If Moonraker doesn't
+1. Fetches Moonraker's config and logs folders. If Moonraker doesn't
    answer, it uses `~/printer_data/config` and `~/printer_data/logs`.
 2. Creates the Python virtual environment (`venv`) and installs the
    dependencies.
@@ -170,11 +173,7 @@ The installer is short and prints each step as it goes. It:
 
 It finishes by printing an `[update_manager]` block for `moonraker.conf`.
 Running it again updates the install and keeps your config file.
-
-The service runs as the user who ran the installer.
-
-To install the service by hand instead, fill in the placeholders in
-`spoolman2klipper.service`; the comments at its top show the steps.
+The service runs as the user who ran the installer (using the systemd User option).
 
 ### 3. Configure Moonraker & spoolman2klipper
 
@@ -189,21 +188,18 @@ Open `moonraker.conf` (either through the web UI or within `~/printer_data/confi
 type: git_repo
 # The release channel to pull updates from (dev allows development/bleeding edge updates)
 channel: dev
+# The remote Git repository URL from which updates are fetched
+origin: https://github.com/AncientRoman/spoolman2klipper.git
+# The primary Git branch to track for updates
+primary_branch: main
 # The directory path on the printer where this project is checked out
 path: ~/spoolman2klipper
 # The Python virtual environment directory path used to run the service
 virtualenv: ~/spoolman2klipper/venv
-# The remote Git repository URL from which updates are fetched
-origin: https://github.com/BlueBell-XA/spoolman2klipper.git
-# The primary Git branch to track for updates
-primary_branch: main
 # Path to the dependencies file relative to the repository path
 requirements: requirements.txt
 # Systemd service names that Moonraker should restart after applying updates
 managed_services: spoolman2klipper
-# Additional tags and description displayed in the Moonraker/Mainsail interface
-info_tags:
-    desc=spoolman2klipper
 ```
 
 #### Service Configuration (Optional)
@@ -212,17 +208,9 @@ Out of the box, `spoolman2klipper` runs with default settings which connect to M
 - `spoolman_url`: `http://localhost:7912/api`
 - `klipper_macro`: `SPOOLMAN`
 
-If you need to customize any settings (for example, if you run Spoolman or Moonraker on a different port/host), you can place a configuration file directly into your printer's config folder. This makes it easily editable directly from the Mainsail/Fluidd web UI file manager!
+During installation, the installer copies the default configuration file `spoolman2klipper.cfg` into Moonraker's config folder (usually `~/printer_data/config/spoolman2klipper.cfg`). `spoolman2klipper` reads it from the folder given with `--config-dir`, which the installer sets in the systemd service.
 
-During installation, the installer copies the default configuration file `spoolman2klipper.cfg` into Moonraker's config folder (usually `~/printer_data/config/spoolman2klipper.cfg`). The service reads it from the folder given to it with `--config-dir`, which the installer sets to that same folder.
-
-If you need to manually copy it (for example, if you deleted it or are performing a manual setup):
-
-```sh
-cp ~/spoolman2klipper/spoolman2klipper.cfg ~/printer_data/config/spoolman2klipper.cfg
-```
-
-Once copied (or automatically placed), you can edit `spoolman2klipper.cfg` directly through Mainsail/Fluidd:
+If you need to customize any settings (for example, if you run Spoolman or Moonraker on a different port/host), you can edit the configuration file within your printer's config folder. This makes it easily editable directly from the Mainsail/Fluidd web UI file manager:
 
 ```toml
 [spoolman2klipper]
@@ -294,14 +282,14 @@ sudo systemctl status spoolman2klipper
 
 ## Uninstalling
 
-If you need to completely remove the service and its files, run the uninstallation script:
+If you need to completely remove the service and its files, run the uninstall script:
 
 ```sh
 chmod +x scripts/uninstall-service.sh
 ./scripts/uninstall-service.sh
 ```
 
-It reads the folders from the installed service, then removes everything the
+It reads the folders from the installed systemd service, then removes everything the
 installer set up:
 - The `spoolman2klipper` systemd service, after stopping and disabling it.
 - Its entry in `moonraker.asvc`.

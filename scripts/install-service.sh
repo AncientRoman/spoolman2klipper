@@ -1,6 +1,7 @@
 #!/bin/sh
 
 # SPDX-FileCopyrightText: 2026 BlueBell-XA
+# SPDX-FileCopyrightText: 2026 AncientRoman
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Installs spoolman2klipper as a systemd service.
@@ -53,7 +54,7 @@ fi
 echo "    Config: $CONFIG_DIR"
 echo "    Logs:   $LOG_DIR"
 
-echo "2/5 Installing the Python packages into $VENV..."
+echo "2/5 Installing Python packages into $VENV..."
 if [ -x "$VENV/bin/python3" ] && ! "$VENV/bin/python3" -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
     echo "    The existing venv uses an older Python; recreating it."
     rm -rf "$VENV"
@@ -64,7 +65,7 @@ fi
 "$VENV/bin/pip" install --upgrade pip || fail "couldn't update pip; see the messages above."
 "$VENV/bin/pip" install -r "$REPO_DIR/requirements.txt" || fail "couldn't install the Python packages; see the messages above."
 
-echo "3/5 Setting up the config file..."
+echo "3/5 Creating the config file..."
 mkdir -p "$CONFIG_DIR" "$LOG_DIR"
 if [ -f "$CONFIG_DIR/$SERVICE.cfg" ]; then
     echo "    Keeping your existing $CONFIG_DIR/$SERVICE.cfg"
@@ -73,8 +74,8 @@ else
     echo "    Created $CONFIG_DIR/$SERVICE.cfg"
 fi
 
-echo "4/5 Installing and starting the systemd service (needs sudo)..."
-echo "    Running it as $SERVICE_USER"
+echo "4/5 Installing and starting the systemd service (requires sudo)..."
+echo "    Setting User to $SERVICE_USER"
 # Fill in the placeholders in spoolman2klipper.service and install it,
 # without the template's comments. escape() protects sed's special
 # characters in the values.
@@ -91,7 +92,7 @@ $SUDO systemctl daemon-reload
 $SUDO systemctl enable "$SERVICE" || fail "couldn't enable the service."
 $SUDO systemctl restart "$SERVICE" || fail "the service didn't start; see: journalctl -u $SERVICE"
 
-echo "5/5 Letting Moonraker manage the service..."
+echo "5/5 Allowing Moonraker to manage the service..."
 # moonraker.asvc lives in Moonraker's data folder, which is usually just
 # above the config folder. Moonraker reports the real path of a symlinked
 # config folder, so also look in the standard place.
@@ -106,7 +107,7 @@ else
     [ -z "$(tail -c1 "$ASVC")" ] || echo >>"$ASVC"
     echo "$SERVICE" >>"$ASVC"
     echo "    Added to $ASVC"
-    echo "    Restart Moonraker to pick this up: ${SUDO:+sudo }systemctl restart moonraker"
+    echo "    Restart Moonraker to apply: ${SUDO:+sudo }systemctl restart moonraker"
 fi
 
 echo
@@ -116,9 +117,10 @@ echo "For updates in Mainsail or Fluidd, add this to moonraker.conf:"
 echo
 echo "[update_manager $SERVICE]"
 echo "type: git_repo"
-echo "path: $REPO_DIR"
+echo "channel: dev"
 echo "origin: $(git -C "$REPO_DIR" remote get-url origin 2>/dev/null || echo "<your repository URL>")"
 echo "primary_branch: $(git -C "$REPO_DIR" symbolic-ref --short HEAD 2>/dev/null || echo main)"
+echo "path: $REPO_DIR"
 echo "virtualenv: $VENV"
 echo "requirements: requirements.txt"
 echo "managed_services: $SERVICE"

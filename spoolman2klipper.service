@@ -1,10 +1,11 @@
 # SPDX-FileCopyrightText: 2026 BlueBell-XA
+# SPDX-FileCopyrightText: 2026 AncientRoman
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # systemd unit for spoolman2klipper. scripts/install-service.sh fills in the
-# __...__ placeholders and installs it for you.
+# __...__ placeholders and installs it.
 #
-# To install it by hand instead, replace each placeholder, then:
+# To install it by hand, replace each placeholder, then:
 #   sudo cp spoolman2klipper.service /etc/systemd/system/
 #   sudo chmod 644 /etc/systemd/system/spoolman2klipper.service
 #   sudo systemctl daemon-reload
