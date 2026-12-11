@@ -18,14 +18,43 @@ density, and filament weight.
 
 The service:
 
-- connects to Moonraker over websocket
-- listens for Moonraker `active_spool_set` notifications
-- fetches the active spool from Spoolman
+- connects to Moonraker over websocket and listens for `active_spool_set`
+  notifications and Klipper restarts
+- connects to Spoolman's websocket and listens for changes to the active
+  spool, its filament and its vendor
+- fetches the active spool from Spoolman's API when needed
 - writes a fixed set of fields into one Klipper holder macro with
   `SET_GCODE_VARIABLE`
 
 The default holder macro is `SPOOLMAN`. Missing macros or missing variables are
 skipped, so you can define only the variables you actually use.
+
+Notifications and events only record what Klipper should hold; a single
+worker does all the fetching and writing, so a slow or failed request can never
+leave Klipper with an older spool's data. In practice:
+
+- All changed variables are written in one script. Klipper runs a script
+  without letting other G-code in between, so a macro never sees some
+  variables from the old spool and some from the new one.
+- Only variables whose value changed are written. Spoolman's usage updates
+  while printing send nothing to Klipper unless the spool's data changed.
+- If the lookup for a newly selected spool fails, the variables are cleared
+  (and `status` is `error`) rather than keeping the previous spool's data, and
+  the lookup is retried after 5, 10, 20 and 40 seconds, then every minute.
+- If a refresh of the spool Klipper already holds fails (e.g. after a
+  reconnect), its values are kept.
+- Edits in Spoolman to the active spool, its filament or its vendor reach
+  Klipper as soon as Spoolman reports them.
+- After a Klipper restart or a Moonraker reconnect, the last known values are
+  written again. After a Spoolman reconnect the spool is looked up again, so
+  edits made while that connection was down are picked up too.
+- While Klipper isn't ready (shut down, starting up, or the printer is
+  powered off) nothing is sent to it, so no errors appear in the console; the
+  values are written as soon as it is ready again.
+- If Spoolman can't be reached, the printer console says so, and says so
+  again when it's back. At startup (e.g. while a slow Pi boots and Spoolman
+  starts after this service) that waits a minute, so a normal boot shows
+  nothing; later outages show straight away.
 
 ## Klipper Macro
 
@@ -36,15 +65,16 @@ Add this holder macro to your Klipper config, or copy
 [gcode_macro SPOOLMAN]
 description: Holder macro populated by spoolman2klipper
 variable_spool_id: -1
-variable_filament_name: "''"
-variable_material: "''"
-variable_vendor: "''"
-variable_color: "''"
+variable_filament_name: ""
+variable_material: ""
+variable_vendor: ""
+variable_color: ""
 variable_extruder_temp: 0
 variable_bed_temp: 0
 variable_diameter: 0.0
 variable_density: 0.0
 variable_filament_weight: 0.0
+variable_status: ""
 gcode:
   {action_respond_info("Spoolman data holder macro")}
 ```
@@ -55,6 +85,9 @@ Other macros can then read the values:
 [gcode_macro PRINT_START]
 gcode:
   {% set spool = printer["gcode_macro SPOOLMAN"] %}
+  {% if spool.status == "error" %}
+    {action_raise_error("Spoolman is unreachable; check the active spool")}
+  {% endif %}
   {% if spool.extruder_temp > 0 %}
     M104 S{spool.extruder_temp}
   {% endif %}
@@ -62,6 +95,11 @@ gcode:
     M140 S{spool.bed_temp}
   {% endif %}
 ```
+
+A spool change reaches Klipper once Spoolman has answered, usually well
+under a second. G-code that runs right after selecting a spool (for example a
+start macro in the same file that selects it) may still see the previous
+spool's values.
 
 ## Variables
 
@@ -75,10 +113,26 @@ gcode:
 - `diameter`
 - `density`
 - `filament_weight`
+- `status` (optional) tells macros what the other variables mean:
+  - `ok`: they hold the active spool's data
+  - `none`: no spool is selected, or the selected spool doesn't exist in
+    Spoolman; the variables hold the defaults
+  - `error`: a spool is selected but Spoolman couldn't be reached; the
+    variables hold the defaults until the lookup succeeds
+  - empty (the macro's default, `""`): `spoolman2klipper` hasn't updated the
+    macro since Klipper started (e.g. the service isn't running)
+
+  Write empty string defaults as `""`: Klipper reads `"''"` as the
+  two-character string `''`.
 
 ## Installation & Setup
 
-To install `spoolman2klipper` on your Klipper-based 3D printer, follow these steps:
+To install `spoolman2klipper` on your Klipper-based 3D printer, follow these steps.
+
+Requirements:
+- Klipper v0.13 or newer. Older versions cut a command's parameters at `#`,
+  `;` or `*` even inside quotes, so names containing them wouldn't be written.
+- Python 3.10 or newer, as current Moonraker needs too.
 
 ### 1. Clone the Repository
 Log in to your printer's terminal (e.g. via SSH) as your standard user (usually `pi`, `mks`, `debian`, etc.) and run:
@@ -141,7 +195,7 @@ info_tags:
 ```
 
 #### Service Configuration (Optional)
-Out of the box, `spoolman2klipper` runs with default settings which connect to Moonraker and Spoolman instances running locally on standard ports:
+Out of the box, `spoolman2klipper` runs with default settings which connect to Moonraker and Spoolman instances running locally on standard ports. Settings that are missing (or invalid, which is logged as a warning) use these defaults:
 - `moonraker_url`: `ws://localhost:7125/websocket`
 - `spoolman_url`: `http://localhost:7912/api`
 - `klipper_macro`: `SPOOLMAN`
@@ -186,6 +240,11 @@ gcode_timeout = 300.0
 # Optional dedicated service log file. Leave commented to auto-detect the
 # Klipper log directory and write ~/printer_data/logs/spoolman2klipper.log.
 # log_file = "~/printer_data/logs/spoolman2klipper.log"
+
+# How much detail to write to the log: "debug", "info", "warning" or "error".
+# "debug" also logs every Spoolman update to the active spool (Moonraker
+# reports filament usage every few seconds while printing).
+log_level = "info"
 ```
 
 After modifying the configuration, restart the service to apply changes:
@@ -205,6 +264,13 @@ If your printer stores `klippy.log`, `moonraker.log`, or `crowsnest.log` in
 another common log directory, the service writes `spoolman2klipper.log` beside
 those files instead. You can force a specific path with the optional `log_file`
 setting in `spoolman2klipper.cfg`.
+
+The log rotates the same way Moonraker's `moonraker.log` does: at midnight
+the current file is renamed to `spoolman2klipper.log.YYYY-MM-DD` and the last
+2 days are kept. A "Log Start" header with the platform and the service's
+settings is written at startup and at the top of each new file.
+Set `log_level = "debug"` in `spoolman2klipper.cfg` to also log every Spoolman
+update to the active spool.
 
 The service also keeps writing to stderr for systemd, so older output remains
 available with:
