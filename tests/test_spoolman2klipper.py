@@ -5,10 +5,12 @@
 
 # pylint: disable=missing-function-docstring,protected-access,too-few-public-methods
 
+import ast
 import asyncio
 import io
 import logging
 import re
+import shlex
 import sys
 from unittest.mock import AsyncMock
 
@@ -295,6 +297,41 @@ def test_format_set_variable_gcode_quotes_string_values():
         command
         == 'SET_GCODE_VARIABLE MACRO=SPOOLMAN VARIABLE=filament_name VALUE="\'PLA Pro\'"'
     )
+
+
+def klipper_extended_params(command):
+    """Parse an extended G-code command the way Klipper (v0.13+) does.
+
+    Mirrors klippy/gcode.py: the parameters are split from the whole line with
+    shlex, with "#" and ";" as comments only outside quotes.
+    """
+
+    lexer = shlex.shlex(command.split(None, 1)[1], posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = "#;"
+    return dict(arg.split("=", 1) for arg in lexer)
+
+
+@pytest.mark.parametrize(
+    "raw_name, expected",
+    [
+        ("Black #2", "Black #2"),
+        ("PLA; matte", "PLA; matte"),
+        ("C:\\xyz", "C:xyz"),
+        ("Silk*Gold", "Silk*Gold"),
+        ("Batch *12", "Batch *12"),
+        ("C:\\path", "C:path"),
+        ("Line one\nM112", "Line one M112"),
+        ("Plain PLA+", "Plain PLA+"),
+    ],
+)
+def test_format_set_variable_gcode_survives_klipper_parsing(raw_name, expected):
+    command = make_service().format_set_variable_gcode("filament_name", raw_name)
+    params = klipper_extended_params(command)
+
+    assert "\n" not in command
+    assert params["VARIABLE"] == "filament_name"
+    assert ast.literal_eval(params["VALUE"]) == expected
 
 
 def test_format_set_variable_gcode_leaves_numeric_values_unquoted():

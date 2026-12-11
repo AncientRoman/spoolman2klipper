@@ -551,14 +551,18 @@ class Spoolman2Klipper:  # pylint: disable=too-many-instance-attributes
 
     @staticmethod
     def _sanitise_gcode_string(value: str) -> str:
-        """Keep macro string values on one line and remove quote delimiters."""
+        r"""Make a string safe to embed in a quoted extended G-code parameter.
 
-        return (
-            value.replace("'", "")
-            .replace('"', "")
-            .replace("\n", " ")
-            .replace("\r", " ")
-        )
+        Klipper splits the parameters with shlex and parses VALUE with
+        ast.literal_eval. Quotes would end the value early, a backslash starts
+        an escape that can be invalid (e.g. ``\x``) and make Klipper reject the
+        command, and a line break would start a new command. ``#``, ``;`` and
+        ``*`` are fine inside the quoted value.
+        """
+
+        for char in ("'", '"', "\\"):
+            value = value.replace(char, "")
+        return value.replace("\n", " ").replace("\r", " ")
 
 
 def normalize_macro_variable_name(variable_name: str) -> str:
