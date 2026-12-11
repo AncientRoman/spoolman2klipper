@@ -76,6 +76,17 @@ if [ ! -f "${SERVICE_SCRIPT}" ]; then
 fi
 
 # 1. Create Python virtual environment and install dependencies
+PY_CHECK='import sys; sys.exit(sys.version_info < (3, 10))'
+if ! python3 -c "${PY_CHECK}"; then
+    echo "Error: spoolman2klipper needs Python 3.10 or newer; found $(python3 --version 2>&1)." >&2
+    exit 1
+fi
+# An existing venv keeps the Python it was created with.
+if [ -x "${PYTHON_BIN}" ] && ! "${PYTHON_BIN}" -c "${PY_CHECK}"; then
+    echo "Error: ${REPO_DIR}/venv uses $("${PYTHON_BIN}" --version 2>&1); spoolman2klipper needs 3.10 or newer." >&2
+    echo "Remove it (rm -rf ${REPO_DIR}/venv) and run this script again." >&2
+    exit 1
+fi
 if [ ! -x "${PYTHON_BIN}" ]; then
     echo "Creating virtual environment at ${REPO_DIR}/venv..."
     python3 -m venv "${REPO_DIR}/venv"
