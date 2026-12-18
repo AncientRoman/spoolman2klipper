@@ -54,7 +54,7 @@ Thus, a slow or failed request can never leave Klipper with an older spool's dat
   values are written as soon as Klipper is ready.
 - Spoolman going down or reconnecting is shown in the printer console.
   Every disconnect and problem is written to a log file which can log routine activity as well.
-  Macros can check the `status` [variable](#variables) to check for valid spool data.
+  Macros can use the `status` [variable](#variables) to check for valid spool data.
 
 
 ## Klipper Macro
