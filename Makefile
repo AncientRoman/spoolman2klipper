@@ -11,7 +11,7 @@ BLACK:=$(VENV)/bin/black
 PYLINT:=$(VENV)/bin/pylint
 REUSE:=$(VENV)/bin/reuse
 
-SRC=$(wildcard *.py lib/*.py)
+SRC=$(wildcard *.py s2k/*.py tests/*.py)
 
 help:
 	@echo Available targets:

@@ -1,11 +1,12 @@
 # SPDX-FileCopyrightText: 2025 Sebastian Andersson <sebastian@bittr.nu>
+# SPDX-FileCopyrightText: 2026 AncientRoman
 #
 # SPDX-License-Identifier: CC0-1.0
 
 version = 1
 SPDX-PackageName = "spoolman2klipper"
-SPDX-PackageSupplier = "BlueBell-XA"
-SPDX-PackageDownloadLocation = "https://github.com/BlueBell-XA/spoolman2klipper"
+SPDX-PackageSupplier = "AncientRoman"
+SPDX-PackageDownloadLocation = "https://github.com/AncientRoman/spoolman2klipper"
 
 [[annotations]]
 path = [
@@ -15,5 +16,5 @@ path = [
     "**/.pytest_cache/**",
 ]
 precedence = "aggregate"
-SPDX-FileCopyrightText = "2026 BlueBell-XA"
+SPDX-FileCopyrightText = ["2026 BlueBell-XA", "2026 AncientRoman"]
 SPDX-License-Identifier = "CC0-1.0"
